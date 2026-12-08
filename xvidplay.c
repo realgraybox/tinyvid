@@ -1,1146 +1,1488 @@
-#define _XOPEN_SOURCE 500
+/*
+ * xvidplay - a small AVI player.
+ *
+ *   video: MPEG-4 ASP (Xvid, DivX 4/5, FMP4) through xvidcore,
+ *          Motion-JPEG through stb_image when built with WITH_MJPEG
+ *   audio: MPEG-1/2 Layer III (minimp3), Layer I/II with WITH_MP2,
+ *          uncompressed PCM (8/16 bit, mono/stereo)
+ *   output: X11 (XPutImage), sound through audio.c (Pulse, OSS, TinyALSA)
+ *
+ * Single threaded. The sound card is the master clock: a picture is shown
+ * when the sound that belongs to it is being heard.
+ *
+ * Keys: space/p pause, m mute, left/right -/+10 s, down/up -/+1 min,
+ *       page down/up -/+10 min, home start, q/esc quit.
+ * Mouse: click to jump to that point (x position = time), wheel -/+10 s.
+ */
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
-#include <stdbool.h>
 #include <string.h>
-#include <errno.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <sys/time.h>
-#include <sys/ioctl.h>
+#include <math.h>
 #include <time.h>
-#include <linux/soundcard.h>
+#include <unistd.h>
+#include <sys/select.h>
+#include <sys/time.h>
+
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
+
 #include <xvid.h>
-#define STB_IMAGE_IMPLEMENTATION
-#define STBI_ONLY_JPEG
-#include "stb_image.h"
+#include "audio.h"
+
+#ifndef WITH_MP2
+#define MINIMP3_ONLY_MP3
+#endif
 #define MINIMP3_IMPLEMENTATION
 #include "minimp3.h"
-#ifdef USE_TINYALSA
-#include "asoundlib.h"
+
+#ifdef WITH_MJPEG
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_JPEG
+#define STBI_NO_STDIO
+#define STBI_NO_LINEAR
+#define STBI_NO_HDR
+#include "stb_image.h"
 #endif
 
-typedef struct {
-    uint32_t chunk_id;   // tag, fx "00dc" eller "01wb"
-    uint32_t flags;      // AVIIF_KEYFRAME, osv.
-    uint32_t offset;     // offset relativt til start af movi-list
-    uint32_t size;       // size of chunk payload
-} avi_idx1_entry;
-
-
-typedef struct {
-    FILE *f;
-    long movi_pos;
-    long movi_size;
-    long idx1_pos;   // file offset of 'idx1' chunk
-	long idx1_size;  // total size of index
-	avi_idx1_entry *index;
-    size_t index_count;
-    size_t video_idx;      // index in idx1 for the next video chunk
-    size_t audio_idx;      // index in idx1 for the next audio chunk (optional)
-    int seek_pending;      // flag for jump
-	int width;
-    int height;
-    double fps;
-    uint32_t total_frames;
-    uint32_t video_codec;
-    uint32_t audio_codec;
-    int video_stream_index;
-    int audio_stream_index;
-    char video_codec_name[8];
-    char audio_codec_name[8];
-    uint32_t audio_sample_rate;
-    uint16_t audio_channels;
-    uint16_t audio_bits_per_sample;
-    uint32_t mp3_bit_rate;   // in bits/sec
-} avi_t;
-
-typedef struct {
-    int dsp_fd;        // OSS file descriptor
-#ifdef USE_TINYALSA
-    struct pcm *pcm;   // TinyALSA handle
+/* How much sound is kept queued in the device. More is safer against
+ * stalls (window moves, slow X server), less makes pause/seek snappier. */
+#ifndef AUDIO_TARGET_MS
+#define AUDIO_TARGET_MS 200
 #endif
-    int channels;
-    int rate;
-    int bits;
-    bool tinyalsa;     // flag for which backend
-} audio_device_t;
 
+/* ======================================================================
+ * small helpers
+ * ====================================================================== */
 
-/* read little-endian 32-bit */
-static uint32_t read_u32_le(FILE *f) {
-    uint8_t b[4];
-    if (fread(b,1,4,f) != 4) return 0;
-    return (uint32_t)b[0] | ((uint32_t)b[1] << 8) | ((uint32_t)b[2] << 16) | ((uint32_t)b[3] << 24);
-}
-
-static void convert_u8_to_s8(uint8_t *src, int8_t *dst, size_t n)
+static double now_s(void)
 {
-    for (size_t i = 0; i < n; i++)
-        dst[i] = ((int)src[i]) - 128;
-}
-
-audio_device_t *audio_open(int rate, int channels, int bits) {
-    audio_device_t *adev = calloc(1, sizeof(audio_device_t));
-    if (!adev) return NULL;
-
-    adev->channels = channels;
-    adev->rate = rate;
-    adev->bits = bits;
-    adev->tinyalsa = false;
-
-#ifdef USE_TINYALSA
-    // List of likely card/device combos
-    int cards[][2] = {
-        {0,0}, {0,1}, {1,0}, {1,1}
-    };
-    const int try_count = sizeof(cards)/sizeof(cards[0]);
-
-    struct pcm_config config;
-    //config.memset(&config, 0, sizeof(config));
-    config.channels = channels;
-    config.rate = rate;
-    config.format = (bits == 16) ? PCM_FORMAT_S16_LE : PCM_FORMAT_S8;
-    config.period_size  = 1024;
-    config.period_count = 4;
-
-    for (int i = 0; i < try_count; i++) {
-        int card   = cards[i][0];
-        int device = cards[i][1];
-
-        adev->pcm = pcm_open(card, device, PCM_OUT, &config);
-        if (adev->pcm && pcm_is_ready(adev->pcm)) {
-            fprintf(stderr, 
-                "[tinyalsa] opened card=%d device=%d (%dch %dHz %dbit)\n",
-                card, device, channels, rate, bits);
-            adev->tinyalsa = true;
-            return adev;
-        }
-
-        if (adev->pcm) pcm_close(adev->pcm);
-        adev->pcm = NULL;
-    }
-
-    fprintf(stderr, "[tinyalsa] no working device found – falling back to OSS\n");
-#endif
-
-    // --- OSS fallback ---
-    int dsp = open("/dev/dsp", O_WRONLY);
-    if (dsp < 0) {
-        perror("/dev/dsp open failed");
-        free(adev);
-        return NULL;
-    }
-
-    adev->dsp_fd = dsp;
-
-    if (ioctl(dsp, SNDCTL_DSP_SPEED, &rate) < 0)
-        perror("SNDCTL_DSP_SPEED");
-
-    int fmt = (bits == 16) ? AFMT_S16_LE : AFMT_U8;
-    if (ioctl(dsp, SNDCTL_DSP_SETFMT, &fmt) < 0)
-        perror("SNDCTL_DSP_SETFMT");
-
-    if (ioctl(dsp, SNDCTL_DSP_CHANNELS, &channels) < 0)
-        perror("SNDCTL_DSP_CHANNELS");
-
-    fprintf(stderr,
-        "[OSS] opened /dev/dsp (%dch %dHz %dbit)\n",
-        channels, rate, bits);
-
-    return adev;
-}
-
-ssize_t audio_write(audio_device_t *adev, void *buf, size_t len)
-{
-#ifdef USE_TINYALSA
-    if (adev->tinyalsa) {
-        if (adev->bits == 8) {
-            static int8_t tmpbuf[65536];
-            if (len > sizeof(tmpbuf)) len = sizeof(tmpbuf);
-
-            convert_u8_to_s8((uint8_t*)buf, tmpbuf, len);
-            return pcm_write(adev->pcm, tmpbuf, len);
-        }
-        return pcm_write(adev->pcm, buf, len);
-    }
-#endif
-    return write(adev->dsp_fd, buf, len);
-}
-
-
-void audio_close(audio_device_t *adev) {
-    if (!adev) return;
-    if (adev->tinyalsa) {
-#ifdef USE_TINYALSA
-        pcm_close(adev->pcm);
-#endif
-    } else {
-        close(adev->dsp_fd);
-    }
-    free(adev);
-}
-
-typedef struct {
-    struct timeval start;
-    double video_time;    // seconds of video frames displayed
-} avsync_t;
-
-static inline uint64_t now_us(void) {
     struct timespec ts;
-    clock_gettime(CLOCK_REALTIME, &ts);
-    return ((uint64_t)ts.tv_sec * 1000000ULL) + ts.tv_nsec / 1000;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
 }
 
-//fps output for debug
-#ifdef DEBUG
-static struct timespec fps_timer_start;
-static int frame_count = 0;
-
-void fps_debug_init() {
-    clock_gettime(CLOCK_REALTIME, &fps_timer_start);
-    frame_count = 0;
-}
-
-void fps_debug_update() {
-    frame_count++;
-    struct timespec now;
-    clock_gettime(CLOCK_REALTIME, &now);
-    double elapsed = (now.tv_sec - fps_timer_start.tv_sec) +
-                     (now.tv_nsec - fps_timer_start.tv_nsec) / 1e9;
-    if (elapsed >= 1.0) { // update approximately once per second
-        double fps = frame_count / elapsed;
-        fprintf(stderr, "[DEBUG] FPS: %.1f\n", fps);
-        frame_count = 0;
-        fps_timer_start = now;
-    }
-}
-#endif
-
-#pragma pack(push,1)
-typedef struct {
-    uint32_t biSize;
-    int32_t  biWidth;
-    int32_t  biHeight;
-    uint16_t biPlanes;
-    uint16_t biBitCount;
-    uint32_t biCompression;
-    uint32_t biSizeImage;
-    int32_t  biXPelsPerMeter;
-    int32_t  biYPelsPerMeter;
-    uint32_t biClrUsed;
-    uint32_t biClrImportant;
-} BITMAPINFOHEADER;
-#pragma pack(pop)
-
-static void fourcc_to_upper_str(uint32_t fourcc, char out[5]) {
-    out[0] = (fourcc >> 0)  & 0xFF;
-    out[1] = (fourcc >> 8)  & 0xFF;
-    out[2] = (fourcc >> 16) & 0xFF;
-    out[3] = (fourcc >> 24) & 0xFF;
-    out[4] = '\0';
-
-    for (int i = 0; i < 4; i++) {
-        if (out[i] >= 'a' && out[i] <= 'z')
-            out[i] -= 32;  // uppercase
-    }
-}
-
-static const char *XVID_ALIASES[] = {
-    "XVID", "DIVX", "DX50", "XVID", "DIV3", "FMP4", NULL
-};
-
-static const char *MJPG_ALIASES[] = {
-    "MJPG", "JPEG", "JPG ", "AVDJ", NULL
-};
-
-static bool list_contains(const char *fourcc, const char *list[]) {
-    for (int i = 0; list[i]; i++) {
-        if (strncmp(fourcc, list[i], 4) == 0)
-            return true;
-    }
-    return false;
-}
-
-const char *codec_name_from_fourcc(uint32_t fourcc) {
-    char f[5];
-    fourcc_to_upper_str(fourcc, f);
-    // Debugging output to verify the conversion
-    //printf("Converted FourCC: %s\n", f);
-    
-    // Video types
-    if (list_contains(f, XVID_ALIASES)) return "XVID";
-    if (list_contains(f, MJPG_ALIASES)) return "MJPG";
-    return "UNKNOWN";
-}
-
-static const char *audio_codec_from_wavtag(uint32_t tag) {
-    switch (tag) {
-        case 0x0001: return "PCM";
-        case 0x0055: return "MP3";
-        case 0x0007: return "LAW";      // (optional: µ-law)
-        case 0x0006: return "ALAW";     // (optional)
-        default:     return "UNKNOWN";
-    }
-}
-
-static int mpeg_bitrates[2][3][16] = {
-/* MPEG1 */ {
-    /* Layer I   */ {0,32,64,96,128,160,192,224,256,288,320,352,384,416,448,0},
-    /* Layer II  */ {0,32,48,56, 64, 80, 96,112,128,160,192,224,256,320,384,0},
-    /* Layer III */ {0,32,40,48, 56, 64, 80, 96,112,128,160,192,224,256,320,0}
-},
-/* MPEG2/2.5 */ {
-    /* Layer I   */ {0,32,48,56, 64, 80, 96,112,128,144,160,176,192,224,256,0},
-    /* Layer II  */ {0,8,16, 24, 32, 40, 48, 56, 64, 80, 96,112,128,144,160,0},
-    /* Layer III */ {0,8,16, 24, 32, 40, 48, 56, 64, 80, 96,112,128,144,160,0}
-}
-};
-
-int mp3_parse_bitrate(const unsigned char h[4]) {
-    if ((h[0] != 0xFF) || ((h[1] & 0xE0) != 0xE0))
-        return 0; // not a frame
-
-    int version_id = (h[1] >> 3) & 3; // 3=MPEG1, 2=MPEG2, 0=MPEG2.5
-    int layer_id   = (h[1] >> 1) & 3; // 3=Layer I, 2=Layer II, 1=Layer III
-    int br_index   = (h[2] >> 4) & 0x0F;
-
-    if (layer_id == 0 || br_index == 0x0F)
-        return 0;
-
-    int version = (version_id == 3) ? 0 : 1;      // 0=MPEG1, 1=MPEG2/2.5
-    int layer   = 3 - layer_id;                  // map to 0,1,2
-
-    int kbps = mpeg_bitrates[version][layer][br_index];
-    return kbps * 1000; // convert to bits/sec
-}
-
-uint32_t avi_detect_mp3_bitrate(avi_t *avi) {
-    if (avi->audio_codec != 0x0055) // not MP3
-        return 0;
-
-    FILE *f = avi->f;
-    long pos = avi->movi_pos;
-
-    unsigned char h[4];
-
-    // Scan first few chunks in movi
-    for (int i = 0; i < 20; i++) {
-        fseek(f, pos, SEEK_SET);
-
-        char tag[5]={0};
-        if (fread(tag,1,4,f)!=4) return 0;
-
-        uint32_t size = read_u32_le(f);
-        long data_pos = ftell(f);
-
-        // audio chunks typically end with "wb"
-        if (tag[2]=='w' && tag[3]=='b') {
-            fread(h,1,4,f);
-            int br = mp3_parse_bitrate(h);
-            if (br > 0)
-                return br;
-        }
-        pos = data_pos + size + (size&1);
-    }
-    return 0;
-}
-
-// Robust AVI open: find hdrl/strl/strf for vids and movi list.
-avi_t* avi_open(const char *path) {
-    FILE *f = fopen(path, "rb");
-    if (!f) { perror("fopen"); return NULL; }
-
-    char id[5] = {0};
-    if (fread(id,1,4,f) != 4) { fclose(f); return NULL; }
-    if (strncmp(id, "RIFF", 4) != 0) { fprintf(stderr, "Not RIFF"); fclose(f); return NULL; }
-    uint32_t riff_size = read_u32_le(f); (void)riff_size;
-    if (fread(id,1,4,f) != 4) { fclose(f); return NULL; }
-    if (strncmp(id, "AVI ", 4) != 0) { fprintf(stderr, "Not AVI"); fclose(f); return NULL; }
-
-    int width = 0, height = 0;
-    long movi_pos = 0, movi_size = 0;
-    long idx1_pos = 0, idx1_size = 0;
-    double fps = 0.0;
-    uint32_t total_frames = 0;
-    uint32_t video_codec = 0, audio_codec = 0;
-    int video_stream_index = -1, audio_stream_index = -1;
-    int stream_index = 0;
-    uint32_t audio_sample_rate = 0;
-	uint16_t audio_channels = 0;
-	uint16_t audio_bits_per_sample = 0;
-
-    while (!feof(f)) {
-        char chunk[5] = {0};
-        if (fread(chunk,1,4,f) != 4) break;
-        uint32_t size = read_u32_le(f);
-        long payload_pos = ftell(f);
-        long next = payload_pos + size + (size & 1 ? 1 : 0);
-
-        if (strncmp(chunk, "LIST", 4) == 0) {
-            char listtype[5] = {0};
-            if (fread(listtype,1,4,f) != 4) break;
-
-            if (strncmp(listtype, "hdrl", 4) == 0) {
-                long hdrl_end = payload_pos + size;
-                while (ftell(f) < hdrl_end) {
-                    char sid[5] = {0};
-                    if (fread(sid,1,4,f) != 4) break;
-                    uint32_t ssize = read_u32_le(f);
-                    long s_payload = ftell(f);
-                    long s_next = s_payload + ssize + (ssize & 1 ? 1 : 0);
-
-                    if (strncmp(sid, "avih", 4) == 0) {
-                        /* Main AVI header */
-                        uint32_t us_per_frame = read_u32_le(f);
-                        fps = (us_per_frame > 0) ? (1000000.0 / us_per_frame) : 0.0;
-                        fseek(f, 12, SEEK_CUR); // skip maxBytesPerSec etc.
-                        total_frames = read_u32_le(f);
-                        fseek(f, s_next, SEEK_SET);
-                    } else if (strncmp(sid, "LIST", 4) == 0) {
-                        char sltype[5] = {0};
-                        if (fread(sltype,1,4,f) != 4) break;
-
-                        if (strncmp(sltype, "strl", 4) == 0) {
-                            long strl_end = s_payload + ssize;
-                            int is_video = 0, is_audio = 0;
-
-                            while (ftell(f) < strl_end) {
-                                char csid[5] = {0};
-                                if (fread(csid,1,4,f) != 4) break;
-                                uint32_t csize = read_u32_le(f);
-                                long c_payload = ftell(f);
-                                long c_next = c_payload + csize + (csize & 1 ? 1 : 0);
-
-                                if (strncmp(csid, "strh", 4) == 0) {
-                                    uint32_t fccType = read_u32_le(f);
-                                    uint32_t fccHandler = read_u32_le(f);
-                                    if (fccType == 0x73646976) { // 'vids'
-                                        is_video = 1;
-                                        video_codec = fccHandler;
-                                        video_stream_index = stream_index;
-                                    } else if (fccType == 0x73647561) { // 'auds'
-                                        is_audio = 1;
-                                        audio_codec = fccHandler;
-                                        audio_stream_index = stream_index;
-                                    }
-                                    fseek(f, c_next, SEEK_SET);
-                                } else if (strncmp(csid, "strf", 4) == 0 && is_video) {
-                                    BITMAPINFOHEADER bih;
-                                    if (csize >= sizeof(bih) && fread(&bih, sizeof(bih), 1, f) == 1) {
-                                        width = bih.biWidth;
-                                        height = bih.biHeight;
-                                    }
-                                    fseek(f, c_next, SEEK_SET); 
-
-								}   else if (strncmp(csid, "strf", 4) == 0 && is_audio) {
-										/* Audio stream format (WAVEFORMATEX) */
-										struct {
-										uint16_t wFormatTag;
-										uint16_t nChannels;
-										uint32_t nSamplesPerSec;
-										uint32_t nAvgBytesPerSec;
-										uint16_t nBlockAlign;
-										uint16_t wBitsPerSample;
-										// (optional) uint16_t cbSize;
-										} wf;
-
-										if (csize >= sizeof(wf) && fread(&wf, sizeof(wf), 1, f) == 1) {
-											audio_sample_rate = wf.nSamplesPerSec;
-											audio_channels = wf.nChannels;
-											audio_bits_per_sample = wf.wBitsPerSample;
-											// NEW: override audio_codec with actual format tag
-											audio_codec = wf.wFormatTag;
-										} else {
-											// fallback if short read
-											audio_sample_rate = 0;
-											audio_channels = 0;
-											audio_bits_per_sample = 0;
-										}
-
-										fseek(f, c_next, SEEK_SET);
-								} else {
-                                    fseek(f, c_next, SEEK_SET);
-                                }
-                            }
-                            stream_index++;
-                        } else fseek(f, s_next, SEEK_SET);
-                    } else fseek(f, s_next, SEEK_SET);
-                }
-            } else if (strncmp(listtype, "movi", 4) == 0) {
-                movi_pos = payload_pos + 4;
-                movi_size = size - 4;
-            } else fseek(f, next, SEEK_SET);
-        } else if (strncmp(chunk, "idx1", 4) == 0) {
-            idx1_pos = ftell(f);
-            idx1_size = size;
-            			
-			// must seek past padding if any
-			//long after = idx1_pos + size;      
-            fseek(f, size, SEEK_CUR);
-        }
-        else fseek(f, next, SEEK_SET);
-    }
-    if (movi_pos == 0 || width == 0 || height == 0) {
-        fprintf(stderr, "Failed to find video stream\n");
-        fclose(f);
-        return NULL;
-    }
-    avi_t *avi = malloc(sizeof(avi_t));
-    avi->idx1_pos = idx1_pos;
-	avi->idx1_size = idx1_size;
-    avi->f = f;
-    avi->movi_pos = movi_pos;
-    avi->movi_size = movi_size;
-    avi->width = width;
-    avi->height = height;
-    avi->fps = fps;
-    avi->total_frames = total_frames;
-    avi->video_codec = video_codec;
-    avi->audio_codec = audio_codec;
-    avi->video_stream_index = video_stream_index;
-    avi->audio_stream_index = audio_stream_index;
-
-	const char *vcodec_name = codec_name_from_fourcc(video_codec);
-	const char *acodec_name = audio_codec_from_wavtag(audio_codec);
-
-	strncpy(avi->video_codec_name, vcodec_name, sizeof(avi->video_codec_name) - 1);
-	strncpy(avi->audio_codec_name, acodec_name, sizeof(avi->audio_codec_name) - 1);
-	avi->video_codec_name[sizeof(avi->video_codec_name) - 1] = '\0';
-	avi->audio_codec_name[sizeof(avi->audio_codec_name) - 1] = '\0';
-	avi->audio_bits_per_sample = audio_bits_per_sample;
-	avi->audio_sample_rate = audio_sample_rate;
-	avi->audio_channels = audio_channels;
-
-	if (strncmp(avi->audio_codec_name, "MP3", 3) == 0) {
-		avi->audio_bits_per_sample = 16;
-	}
-#ifdef DEBUG
-	printf("[AVI] Width=%d Height=%d\n", width, height);
-	printf("[AVI] movi_pos=%ld movi_size=%ld\n", movi_pos, movi_size);
-	printf("[AVI] fps=%.2f total_frames=%u\n", fps, total_frames);
-	printf("[AVI] video_codec=0x%08x (%s) audio_codec=0x%08x (%s)\n",
-       video_codec, avi->video_codec_name,
-       audio_codec, avi->audio_codec_name);
-	printf("[AVI] video_stream_index=%d audio_stream_index=%d\n",
-       video_stream_index, audio_stream_index);
-
-	printf("[AVI] idx1_pos=%ld idx1_size=%ld\n", idx1_pos, idx1_size);
-		avi->mp3_bit_rate = avi_detect_mp3_bitrate(avi);
-       
-	if (avi->audio_bits_per_sample) {
-		printf("[AVI] audio_sample_rate=%u Hz channels=%u bits_per_sample=%u\n",
-           avi->audio_sample_rate, avi->audio_channels, avi->audio_bits_per_sample);
-	} 
-	if (avi->mp3_bit_rate){
-		printf("[AVI] MP3 bitrate: %u kbps\n", avi->mp3_bit_rate/1000);
-    }
-#endif 
-	//for seek functions
-	if (idx1_pos && idx1_size >= 16) {
-		avi->index_count = idx1_size / 16;
-		
-		avi->index = calloc(avi->index_count, sizeof(avi_idx1_entry));
-		if (!avi->index) {
-			fprintf(stderr, "Out of memory while allocating idx1 table\n");
-			fclose(f);
-			free(avi);
-			return NULL;
-		}
-
-		fseek(f, idx1_pos, SEEK_SET);
-
-		for (size_t i = 0; i < avi->index_count; i++) {
-			avi_idx1_entry e;
-			e.chunk_id = read_u32_le(f);
-			e.flags    = read_u32_le(f);
-			e.offset   = read_u32_le(f);
-			e.size     = read_u32_le(f);
-
-			avi->index[i] = e;
-		}
-	} else {
-		avi->index = NULL;
-		avi->index_count = 0;
-	}
-#ifdef DEBUG	
-	printf("IDX1 at offset %ld, size %ld, entries: %zu\n",
-       avi->idx1_pos, avi->idx1_size, avi->index_count);
-	for (size_t i = 0; i < avi->index_count && i < 10; i++) { // show the first 10 entries
-		printf("Entry %zu: chunk_id=0x%08x, flags=0x%08x, offset=%u, size=%u\n",
-           i, avi->index[i].chunk_id, avi->index[i].flags,
-           avi->index[i].offset, avi->index[i].size);
-	}
-#endif
-
-    fseek(f, movi_pos, SEEK_SET);
-    return avi;
-}
-
-//optimized for speed
-size_t avi_read_next_chunk(avi_t *avi, char id_out[5], uint8_t *buf, size_t maxbuf, uint32_t *out_size) {
-    
-    FILE *f = avi->f;
-    long cur = ftell(f); // optional: can be removed entirely if not used elsewhere
-    long end = avi->movi_pos + avi->movi_size;
-    if (cur >= end) return 0;
-    // Read ID + size in one call
-    uint8_t header[8];
-    if (fread(header, 1, 8, f) != 8)
-        return 0;
-    uint32_t size = header[4] | (header[5] << 8) | (header[6] << 16) | (header[7] << 24);
-    // Copy ID to output
-    memcpy(id_out, header, 4);
-    id_out[4] = '\0';
-    // Limit to buffer
-    if (size > maxbuf)
-        size = (uint32_t)maxbuf;
-    // Read chunk payload
-    size_t r = fread(buf, 1, size, f);
-    // Skip 1 byte if padding (alignment)
-    if (size & 1)
-        fgetc(f); //faster than fseek(f,1,SEEK_CUR)
-    if (out_size)
-        *out_size = size;
-    return r;
-}
-
-/* Xvid wrapper */
-typedef struct { void *handle; int width, height; } xvid_decoder_t;
-
-int xvid_decoder_init(xvid_decoder_t *dec, int width, int height) {
-    if (!dec) return -1;
-    memset(dec, 0, sizeof(*dec));
-    dec->width = width; dec->height = height;
-
-    xvid_gbl_init_t ginit;
-    memset(&ginit, 0, sizeof(ginit));
-    ginit.version = XVID_VERSION;
-    xvid_global(NULL, XVID_GBL_INIT, &ginit, NULL);
-
-    xvid_dec_create_t param;
-    memset(&param, 0, sizeof(param));
-    param.version = XVID_VERSION;
-    param.width = width;
-    param.height = height;
-#ifdef DEBUG    
-    printf("[DBG] sizeof(xvid_dec_create_t) = %zu\n", sizeof(xvid_dec_create_t));
-#endif
-    int ret = xvid_decore(NULL, XVID_DEC_CREATE, &param, NULL);
-    if (ret < 0) {
-        fprintf(stderr, "xvid_decore: XVID_DEC_CREATE failed (%d)", ret);
-        return -1;
-    }
-    dec->handle = param.handle;
-    return 0;
-}
-
-int xvid_decoder_decode_to_bgr(xvid_decoder_t *dec, const uint8_t *bs,
-						int bs_len, uint8_t *out_bgr, int out_stride) {
-
-    if (!dec || !dec->handle) return -1;
-    xvid_dec_frame_t frame;
-    memset(&frame, 0, sizeof(frame));
-    frame.version = XVID_VERSION;
-    frame.bitstream = (uint8_t*)bs;
-    frame.length = bs_len;
-    frame.output.plane[0] = out_bgr;
-    frame.output.stride[0] = out_stride;
-    frame.output.csp = XVID_CSP_BGR;
-    int ret = xvid_decore(dec->handle, XVID_DEC_DECODE, &frame, NULL);
-    return ret;
-}
-
-void xvid_decoder_destroy(xvid_decoder_t *dec) {
-    if (dec && dec->handle) {
-        xvid_decore(dec->handle, XVID_DEC_DESTROY, NULL, NULL);
-        dec->handle = NULL;
-    }
-}
-
-int mjpeg_decode_to_bgr(const uint8_t *bs, int bs_len,
-						uint8_t *out_bgr, int out_stride) {
-    if (!bs || !out_bgr) return -1;
-    int w, h, channels;
-    // stb_image loader to RGB
-    uint8_t *rgb = stbi_load_from_memory(bs, bs_len, &w, &h, &channels, 3);
-    if (!rgb) {
-        fprintf(stderr, "[ERROR] MJPEG decode failed: %s\n", stbi_failure_reason());
-        return -1;
-    }
-
-    //convert RGB -> BGR
-    for (int y = 0; y < h; y++) {
-        uint8_t *src = rgb + y * w * 3;
-        uint8_t *dst = out_bgr + y * out_stride;
-        for (int x = 0; x < w; x++) {
-            dst[x*3 + 0] = src[x*3 + 2]; // B
-            dst[x*3 + 1] = src[x*3 + 1]; // G
-            dst[x*3 + 2] = src[x*3 + 0]; // R
-        }
-    }
-
-    stbi_image_free(rgb);
-    return 0;
-}
-
-int decode_frame_auto(avi_t *avi, xvid_decoder_t *dec,
-                      const uint8_t *bs, int bs_len,
-                      uint8_t *out_bgr, int out_stride){
-    if (!avi || !bs || !out_bgr) return -1;
-
-    if (strncmp(avi->video_codec_name, "MJPG", 4) == 0) {
-        return mjpeg_decode_to_bgr(bs, bs_len, out_bgr, out_stride);
-    }
-    else {
-        return xvid_decoder_decode_to_bgr(dec, bs, bs_len, out_bgr, out_stride);
-    }
-}
-
-static void scale_bgrx32(uint8_t *src, int sw, int sh, int sstride,
-                         uint8_t *dst, int dw, int dh, int dstride) {
-    for (int y = 0; y < dh; y++) {
-        int sy = (int)((long)y * sh / dh);
-        uint8_t *drow = dst + y * dstride;
-        uint8_t *srow = src + sy * sstride;
-        for (int x = 0; x < dw; x++) {
-            int sx = (int)((long)x * sw / dw);
-            *(uint32_t*)(drow + x * 4) = *(uint32_t*)(srow + sx * 4);
-        }
-    }
-}
-
-// Convert 24-bit BGR (packed) to 32-bit BGRX (B G R 0)
-static void convert_bgr24_to_bgrx32(const uint8_t *in24, uint8_t *out32, int w, int h)
+static uint32_t rd32(const uint8_t *p)
 {
-    // in24 layout: B G R B G R ...
-    // out32 layout: B G R X B G R X ...
-    int in_stride = w * 3;
-    int out_stride = w * 4;
-    for (int y = 0; y < h; ++y) {
-        const uint8_t *src = in24 + y * in_stride;
-        uint8_t *dst = out32 + y * out_stride;
-        for (int x = 0; x < w; ++x) {
-            dst[0] = src[0]; // B
-            dst[1] = src[1]; // G
-            dst[2] = src[2]; // R
-            dst[3] = 0x00;   // X / alpha padding
-            src += 3;
-            dst += 4;
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint16_t rd16(const uint8_t *p)
+{
+    return (uint16_t)(p[0] | (p[1] << 8));
+}
+
+#define FCC(a, b, c, d) ((uint32_t)(a) | ((uint32_t)(b) << 8) | \
+                         ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
+
+static void *xrealloc(void *p, size_t n)
+{
+    void *q = realloc(p, n ? n : 1);
+    if (!q) {
+        fprintf(stderr, "xvidplay: out of memory\n");
+        exit(1);
+    }
+    return q;
+}
+
+/* ======================================================================
+ * AVI
+ * ====================================================================== */
+
+#define AVIIF_KEYFRAME 0x10
+enum { KEY_NO, KEY_YES, KEY_UNKNOWN };
+enum { VC_NONE, VC_MPEG4, VC_MJPEG, VC_MSMPEG4 };
+enum { AC_NONE, AC_PCM, AC_MPA };
+
+typedef struct {
+    uint32_t pos;       /* file offset of the payload */
+    uint32_t size;
+    uint8_t  key;
+} chunk_t;
+
+typedef struct {
+    chunk_t *c;
+    int n, cap;
+    uint32_t max;       /* largest chunk */
+} clist_t;
+
+static struct {
+    FILE *f;
+    long  file_size;
+    long  movi_pos, movi_end;       /* contents of LIST movi, after 'movi' */
+    long  idx1_pos;
+    uint32_t idx1_size;
+    uint32_t avih_us;               /* microseconds per frame from avih */
+
+    int vstream, vcodec, width, height;
+    uint32_t fourcc, v_scale, v_rate;
+    double fps;
+
+    int astream, acodec;
+    int a_tag, a_channels, a_srate, a_bits, a_align;
+    uint32_t a_avgbytes, a_scale, a_rate, a_samplesize;
+
+    clist_t v, a;
+    int64_t *a_start;               /* first sample of each audio chunk */
+} avi;
+
+static void clist_add(clist_t *l, uint32_t pos, uint32_t size, int key)
+{
+    if (l->n == l->cap) {
+        l->cap = l->cap ? l->cap * 2 : 4096;
+        l->c = xrealloc(l->c, (size_t)l->cap * sizeof(*l->c));
+    }
+    l->c[l->n].pos = pos;
+    l->c[l->n].size = size;
+    l->c[l->n].key = (uint8_t)key;
+    l->n++;
+    if (size > l->max)
+        l->max = size;
+}
+
+static int stream_of(uint32_t ckid)
+{
+    int a = (int)(ckid & 0xff) - '0', b = (int)((ckid >> 8) & 0xff) - '0';
+    if (a < 0 || a > 9 || b < 0 || b > 9)
+        return -1;
+    return a * 10 + b;
+}
+
+/* 1 = video, 2 = audio, 0 = other */
+static int chunk_kind(uint32_t ckid)
+{
+    int s = stream_of(ckid);
+    uint32_t t = ckid >> 16;
+    if (s < 0)
+        return 0;
+    if (s == avi.vstream && (t == ('d' | 'c' << 8) || t == ('d' | 'b' << 8)))
+        return 1;
+    if (s == avi.astream && t == ('w' | 'b' << 8))
+        return 2;
+    return 0;
+}
+
+static int fourcc_in(uint32_t fcc, const char *list)
+{
+    char f[5];
+    int i;
+    for (i = 0; i < 4; i++) {
+        char c = (char)((fcc >> (8 * i)) & 0xff);
+        f[i] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : c;
+    }
+    f[4] = 0;
+    for (; *list; list += 5)
+        if (!memcmp(f, list, 4))
+            return 1;
+    return 0;
+}
+
+static int video_codec_of(uint32_t fcc)
+{
+    /* each entry is 4 chars + a separator */
+    if (fourcc_in(fcc, "XVID DIVX DX50 FMP4 MP4V M4S2 DIV5 "))
+        return VC_MPEG4;
+    if (fourcc_in(fcc, "DIV3 DIV4 MP43 MP42 MP41 MPG4 AP41 DIV2 DIV1 "))
+        return VC_MSMPEG4;
+    if (fourcc_in(fcc, "MJPG JPEG AVDJ "))
+        return VC_MJPEG;
+    return VC_NONE;
+}
+
+static void avi_parse_strl(long end, int sidx)
+{
+    FILE *f = avi.f;
+    uint8_t h[8], b[64];
+    int type = 0;
+
+    while (ftell(f) + 8 <= end && fread(h, 1, 8, f) == 8) {
+        uint32_t id = rd32(h), sz = rd32(h + 4);
+        long next = ftell(f) + (long)sz + (long)(sz & 1);
+        size_t n = sz < sizeof(b) ? sz : sizeof(b);
+
+        memset(b, 0, sizeof(b));
+        if ((id == FCC('s','t','r','h') || id == FCC('s','t','r','f')) &&
+            fread(b, 1, n, f) != n)
+            return;
+
+        if (id == FCC('s','t','r','h')) {
+            uint32_t t = rd32(b);
+            if (t == FCC('v','i','d','s') && avi.vstream < 0) {
+                type = 1;
+                avi.vstream = sidx;
+                avi.fourcc = rd32(b + 4);
+                avi.v_scale = rd32(b + 20);
+                avi.v_rate = rd32(b + 24);
+            } else if (t == FCC('a','u','d','s') && avi.astream < 0) {
+                type = 2;
+                avi.astream = sidx;
+                avi.a_scale = rd32(b + 20);
+                avi.a_rate = rd32(b + 24);
+                avi.a_samplesize = rd32(b + 44);
+            }
+        } else if (id == FCC('s','t','r','f') && type == 1) {
+            int32_t hgt = (int32_t)rd32(b + 8);
+            uint32_t comp = rd32(b + 16);
+            avi.width = (int32_t)rd32(b + 4);
+            avi.height = hgt < 0 ? -hgt : hgt;
+            if (comp)
+                avi.fourcc = comp;
+        } else if (id == FCC('s','t','r','f') && type == 2) {
+            avi.a_tag = rd16(b);
+            avi.a_channels = rd16(b + 2);
+            avi.a_srate = (int)rd32(b + 4);
+            avi.a_avgbytes = rd32(b + 8);
+            avi.a_align = rd16(b + 12);
+            avi.a_bits = rd16(b + 14);
         }
+        if (fseek(f, next, SEEK_SET) != 0)
+            return;
     }
 }
 
+static void avi_parse_hdrl(long end)
+{
+    FILE *f = avi.f;
+    uint8_t h[12];
+    int sidx = 0;
 
-int main(int argc, char **argv) {
-    if (argc < 2) { fprintf(stderr, "Usage: %s file.avi", argv[0]); return 1; }
+    while (ftell(f) + 8 <= end && fread(h, 1, 8, f) == 8) {
+        uint32_t id = rd32(h), sz = rd32(h + 4);
+        long start = ftell(f);
+        long next = start + (long)sz + (long)(sz & 1);
 
-    avi_t *avi = avi_open(argv[1]);
-    if (!avi) { fprintf(stderr, "Failed to open AVI"); return 1; }
-    
-    int window_width = avi->width;
-	int window_height = avi->height;
-	if (window_width <= 0 || window_height <= 0) {
-        fprintf(stderr, "Invalid AVI dimensions\n");
-        return 1;
-    }
-	
-	// allocate frame buffers once (24-bit BGR and 32-bit BGRX)
-    size_t bgr24_bytes = (size_t)window_width * window_height * 3;
-    uint8_t *bgr_frame = malloc(bgr24_bytes);
-    if (!bgr_frame) {
-        fprintf(stderr, "OOM: bgr_frame\n");
-        // cleanup avi
-        return 1;
-    }
-    
-    size_t bgr32_bytes = (size_t)window_width * window_height * 4;
-    uint8_t *bgr32_buf = malloc(bgr32_bytes);
-    if (!bgr32_buf) {
-        fprintf(stderr, "OOM: bgr32_buf\n");
-        free(bgr_frame);
-        // cleanup avi
-        return 1;
-    } //black window - no video
-    
-    const size_t CHUNK_MAX = 1024*1024;
-    uint8_t *chunk_buf = malloc(CHUNK_MAX);
-    if (!chunk_buf) {
-        fprintf(stderr, "OOM: chunk_buf\n");
-        free(bgr32_buf);
-        free(bgr_frame);
-        fclose(avi->f); 
-        free(avi);
-        return 1;
-    }
-
-   	// X11 init
-    Display *dpy = XOpenDisplay(NULL);
-    if (!dpy) { 
-		perror("XOpenDisplay"); 
-		free(chunk_buf);
-        free(bgr32_buf);
-        free(bgr_frame);
-		fclose(avi->f); 
-		free(avi); 
-		return 1; 
-	}
-    int screen = DefaultScreen(dpy);
-    Window win = XCreateSimpleWindow(dpy, RootWindow(dpy, screen), 
-			0, 0, window_width, window_height, 0, BlackPixel(dpy, screen), 
-			WhitePixel(dpy, screen));
-    XSelectInput(dpy, win, ExposureMask | KeyPressMask| ButtonPressMask | ButtonReleaseMask | StructureNotifyMask);
-    char title[256]; snprintf(title, sizeof(title), "xvidplayer - %s", argv[1]);
-    XStoreName(dpy, win, title);
-    XSetIconName(dpy, win, title);
-    
-    XMapWindow(dpy, win);
-    GC gc = DefaultGC(dpy, screen);
-
-	// xvid decoder init (assume function exists)
-    xvid_decoder_t dec;
-    if (xvid_decoder_init(&dec, window_width, window_height) < 0) {
-        fprintf(stderr, "Xvid init failed"); 
-        XCloseDisplay(dpy); 
-        free(chunk_buf);
-        free(bgr32_buf);
-        free(bgr_frame);
-        fclose(avi->f); 
-        free(avi); 
-        return 1;
-    }
-    // --- MP3 playback buffer ---
-	#define MP3BUF_MAX (1024*1024)
-	uint8_t mp3buf[MP3BUF_MAX];
-	size_t mp3buf_len = 0;
-	//short pcm[MINIMP3_MAX_SAMPLES_PER_FRAME * 2]; // stereo
-	//mp3dec_frame_info_t info;
-    // mp3 decoder
-    mp3dec_t mp3d;
-    mp3dec_init(&mp3d);
-    
-    // audio device
-	audio_device_t *adev = audio_open(avi->audio_sample_rate, avi->audio_channels, avi->audio_bits_per_sample);
-	if (!adev) { fprintf(stderr, "Failed to open audio device\n"); return 1; }
-	
-	// playback state
-	Bool paused = false;
-	Bool quit = false;
-    uint32_t chunk_size;
-    char id[5]; 
-    id[4] = '\0'; // keep it NULL-terminated for debugging/printing
-    
-    fprintf(stderr, "Start playback...\n");
-#ifdef DEBUG    
-	fps_debug_init();
-#endif	
-
-	struct timespec next_frame_time;
-	clock_gettime(CLOCK_REALTIME, &next_frame_time);
-	avsync_t avsync_state;
-	gettimeofday(&avsync_state.start, NULL);
-	avsync_state.video_time = 0;
-	
-	uint64_t start_t = now_us();
-	double frame_duration_us = 1000000.0 / avi->fps;
-	uint64_t next_frame_t = start_t;
-	int frame_index = 0;
-    
-    // reuse scaling buffer where possible to avoid repeated malloc/free. We'll allocate on-demand for different sizes.
-    uint8_t *scaled_buf = NULL;
-    int scaled_buf_w = 0, scaled_buf_h = 0;
-    
-    // main loop
-    int xfd = ConnectionNumber(dpy);
-    uint32_t next_chunk_id = 0;    // save chunk_id for jump
-	size_t next_chunk_size = 0;    // store chunk size for jump
-
-   	while (!quit) {
-		// process pending X events first (non-blocking)
-		while (XPending(dpy)) {
-			XEvent ev;
-			XNextEvent(dpy, &ev);
-			if (ev.type == ConfigureNotify) {
-				XConfigureEvent xce = ev.xconfigure;
-				window_width = xce.width;
-				window_height = xce.height;
-				//resized = 1;
-			} else if (ev.type == KeyPress) {
-				KeySym key = XLookupKeysym(&ev.xkey, 0);
-				if (key == XK_q) {
-					//if (dsp >= 0) ioctl(dsp, SNDCTL_DSP_RESET, 0);  //stop the sound *immediately*
-					quit = true;
-				}
-				else if (key == XK_space) {
-					paused = !paused;
-					if (paused) {
-						//if (dsp >= 0) ioctl(dsp, SNDCTL_DSP_RESET, 0);  // stop the sound *immediately*
-					} else {
-
-						struct timespec ts;
-						clock_gettime(CLOCK_REALTIME, &ts);
-						next_frame_t = ts.tv_sec * 1000000ULL + ts.tv_nsec / 1000ULL;
-					}
-				}
-			}
-			else if (ev.type == ButtonPress && ev.xbutton.button == Button1) {
-				int mouse_x = ev.xbutton.x;
-				if (avi && avi->total_frames > 0) {
-					size_t target_frame = (size_t)((double)mouse_x / window_width * avi->total_frames);
-					if (target_frame >= avi->total_frames) target_frame = avi->total_frames - 1;
-
-					// Find video chunk index i
-					size_t frame_count = 0;
-					size_t vid_idx = 0;
-					for (size_t i = 0; i < avi->index_count; i++) {
-						avi_idx1_entry *e = &avi->index[i];
-						if (e->chunk_id == 0x63643030) { // '00dc'
-							if (frame_count == target_frame) {
-								vid_idx = i;
-								break;
-							}
-							frame_count++;
-						}
-					}
-
-					avi->video_idx = vid_idx;     // set the next chunk to be read
-					avi->seek_pending = 1;        // flag for read-loop
-
-					// Save chunk info for the next iteration
-					next_chunk_size = avi->index[vid_idx].size;
-					next_chunk_id = avi->index[vid_idx].chunk_id;
-					
-					// Reset Xvid decoder
-					xvid_decoder_destroy(&dec);
-					if (xvid_decoder_init(&dec, avi->width, avi->height) < 0) {
-						fprintf(stderr, "Failed to reinit Xvid decoder after jump\n");
-						quit = true;
-					}
-					// Clear buffers
-					memset(bgr_frame, 0, avi->width * avi->height * 3);
-					memset(bgr32_buf, 0, avi->width * avi->height * 4);
-					frame_index = target_frame;
-					// Reset timing
-					uint64_t now = now_us();
-					start_t = now;
-					next_frame_t = start_t;
-				
-					fprintf(stderr, "Jump complete: target frame %zu (idx %zu)\n", target_frame, vid_idx);
-				}
-			}
-
-
-		}	//XPending
-		
-		if (paused) {
-            // Wait for XEvent or a short timeout without busy-looping.
-            fd_set rfds;
-            FD_ZERO(&rfds);
-            FD_SET(xfd, &rfds);
-            struct timeval tv;
-            tv.tv_sec = 0;
-            tv.tv_usec = 20000; // 20 ms wakeups to keep UI responsive
-            int sel = select(xfd + 1, &rfds, NULL, NULL, &tv);
-            if (sel > 0) {
-                // X event(s) available; loop will process them
-                continue;
-            } else {
-                // timeout -> continue to next iteration
-                continue;
-            }
+        if (id == FCC('a','v','i','h')) {
+            if (fread(h, 1, 4, f) == 4)
+                avi.avih_us = rd32(h);
+        } else if (id == FCC('L','I','S','T') && fread(h, 1, 4, f) == 4 &&
+                   rd32(h) == FCC('s','t','r','l')) {
+            avi_parse_strl(start + (long)sz, sidx++);
         }
-        // Read next chunk (video or audio)
-		if (avi->seek_pending) {
-			avi_idx1_entry *e = &avi->index[avi->video_idx];
+        if (fseek(f, next, SEEK_SET) != 0)
+            return;
+    }
+}
 
-			// Seek fil til denne chunk
-			fseek(avi->f, avi->movi_pos + e->offset, SEEK_SET);
+/* Use the idx1 index. Returns the number of video entries found. */
+static int avi_load_idx1(void)
+{
+    FILE *f = avi.f;
+    uint32_t i, n = avi.idx1_size / 16;
+    long base = -1;
+    uint8_t e[16], id[4];
 
-			// Sæt chunk info til næste iteration
-			next_chunk_size = e->size;
-			next_chunk_id = e->chunk_id;
+    if (!avi.idx1_pos || !n)
+        return 0;
 
-			avi->seek_pending = 0;  // jump håndteret
-		} else {
-			// normal avi_read_next_chunk()
-			int read_ret = avi_read_next_chunk(avi, id, chunk_buf, CHUNK_MAX, &chunk_size);
-			//fprintf(stderr, "CHUNK id=%c%c%c%c size=%u\n", id[0], id[1], id[2], id[3], chunk_size);    
-			if (read_ret <= 0) {
-				// end-of-file or error: break loop (or loop/seek depending on desired behavior)
-#ifdef DEBUG            
-            fprintf(stderr, "[DBG] avi_read_next_chunk returned <=0, skipping this chunk\n");
-#endif            
-				continue;
-			}
-		
-		}
-       
-        //int read_ret = avi_read_next_chunk(avi, id, chunk_buf, CHUNK_MAX, &chunk_size);
-
-
-        id[4] = '\0'; // ensure string-safe
-		
-		// AUDIO CHUNKS
-		if (strncmp(id, "01wb", 4) == 0 || strncmp(id, "01xa", 4) == 0) {
-			// PCM audio
-			if (avi && strncmp(avi->audio_codec_name, "PCM", 3) == 0) {
-				 // write raw PCM to device
-				 if (chunk_size > 0) {
-					if (audio_write(adev, chunk_buf, chunk_size) < 0) {
-					// if (robust_write(dsp, chunk_buf, chunk_size) < 0) {
-                        perror("write(dsp) failed for PCM audio");
-                        // handle error: continue but avoid infinite loop
-                    }
-                }
-            }
-			// MP3 audio (decode & write PCM)
-            if (avi && strncmp(avi->audio_codec_name, "MP3", 3) == 0) {
-				// MP3 playback buffer
-				// max bytes we collect from AVI-chunks
-				short pcm[MINIMP3_MAX_SAMPLES_PER_FRAME * 2]; // stereo
-				mp3dec_frame_info_t info;
-				if (chunk_size + mp3buf_len > MP3BUF_MAX) {
-					fprintf(stderr, "MP3 buffer overflow, dropping data\n");
-					mp3buf_len = 0; // reset buffer
-				}
-				memcpy(mp3buf + mp3buf_len, chunk_buf, chunk_size);
-				mp3buf_len += chunk_size;
-
-				size_t buf_pos = 0;
-				while (buf_pos < mp3buf_len) {
-					int samples = mp3dec_decode_frame(&mp3d,
-						mp3buf + buf_pos, mp3buf_len - buf_pos, pcm, &info);
-					if (samples > 0) {
-						int out_bytes = samples * info.channels * sizeof(short);
-						if (audio_write(adev, pcm, out_bytes) < 0) {
-						//if (robust_write(dsp, pcm, out_bytes) < 0) {
-							perror("write(dsp) failed");
-						}
-					}
-					if (info.frame_bytes > 0) {
-						buf_pos += info.frame_bytes;
-					} else {
-						break;
-					}
-				}
-				if (buf_pos < mp3buf_len && buf_pos > 0) {
-					memmove(mp3buf, mp3buf + buf_pos, mp3buf_len - buf_pos);
-					mp3buf_len -= buf_pos;
-				} else if (buf_pos == mp3buf_len) {
-					mp3buf_len = 0;
-				}
-#ifdef DEBUG				
-				fps_debug_update(); 
-#endif				
-				continue; 
-            }
-
-			
-#ifdef DEBUG
-			fps_debug_update();
-#endif
-            continue; // go read next chunk; don't attempt to treat audio as video
+    /* Offsets are relative to the 'movi' fourcc, or (some muxers) absolute. */
+    fseek(f, avi.idx1_pos, SEEK_SET);
+    for (i = 0; i < n && i < 64 && base < 0; i++) {
+        long cand[2];
+        int k;
+        if (fread(e, 1, 16, f) != 16)
+            return 0;
+        if (!chunk_kind(rd32(e)))
+            continue;
+        cand[0] = avi.movi_pos - 4 + (long)rd32(e + 8);
+        cand[1] = (long)rd32(e + 8);
+        for (k = 0; k < 2 && base < 0; k++) {
+            long here = ftell(f);
+            if (fseek(f, cand[k], SEEK_SET) == 0 && fread(id, 1, 4, f) == 4 &&
+                rd32(id) == rd32(e))
+                base = k == 0 ? avi.movi_pos - 4 : 0;
+            fseek(f, here, SEEK_SET);
         }
+    }
+    if (base < 0)
+        return 0;
 
-		// VIDEO CHUNKS: typical ids "00dc" / "00db"
-		if (strncmp(id, "00dc", 4) == 0 || strncmp(id, "00db", 4) == 0) {
-			// Decode into 24-bit BGR frame buffer (bgr_frame)
-			int ret = decode_frame_auto(avi, &dec, chunk_buf, chunk_size, bgr_frame, avi->width*3);
-			if (ret < 0) {
-				// decode failed; skip
-#ifdef DEBUG
-                fps_debug_update();
-#endif
-				continue;
-			}
-			// convert 24-bit BGR -> 32-bit BGRX (bgr32_buf) for scaling/XImage usage
-            convert_bgr24_to_bgrx32(bgr_frame, bgr32_buf, avi->width, avi->height);
-            int draw_w = (window_width > 0) ? window_width : avi->width;
-            int draw_h = (window_height > 0) ? window_height : avi->height;
+    fseek(f, avi.idx1_pos, SEEK_SET);
+    for (i = 0; i < n; i++) {
+        uint32_t ck, flags, pos, size;
+        int kind;
+        if (fread(e, 1, 16, f) != 16)
+            break;
+        ck = rd32(e);
+        flags = rd32(e + 4);
+        pos = (uint32_t)(base + (long)rd32(e + 8) + 8);
+        size = rd32(e + 12);
+        kind = chunk_kind(ck);
+        if (!kind || (long)pos + (long)size > avi.file_size)
+            continue;
+        if (kind == 1)
+            clist_add(&avi.v, pos, size,
+                      (flags & AVIIF_KEYFRAME) ? KEY_YES : KEY_NO);
+        else
+            clist_add(&avi.a, pos, size, KEY_YES);
+    }
 
-            uint8_t *frame_data = bgr32_buf;
-            int src_stride = avi->width * 4;
-            int dst_stride = draw_w * 4;
-            // if we need scaling, allocate (or reuse) a scaled buffer and scale into it
-            if (draw_w != avi->width || draw_h != avi->height) {
-                if (scaled_buf == NULL || scaled_buf_w != draw_w || scaled_buf_h != draw_h) {
-                    free(scaled_buf);
-                    scaled_buf = malloc((size_t)draw_w * draw_h * 4);
-                    if (!scaled_buf) {
-                        fprintf(stderr, "OOM: scaled_buf for %dx%d\n", draw_w, draw_h);
-                        // fallback to drawing without scaling (center/clip)
-                        draw_w = avi->width;
-                        draw_h = avi->height;
-                        frame_data = bgr32_buf;
-                        dst_stride = draw_w * 4;
-                    } else {
-                        scaled_buf_w = draw_w;
-                        scaled_buf_h = draw_h;
-                    }
-                }
-                if (scaled_buf) {
-                    scale_bgrx32(bgr32_buf, avi->width, avi->height, src_stride,
-                                 scaled_buf, draw_w, draw_h, dst_stride);
-                    frame_data = scaled_buf;
-                }
-            }
-         
-			XImage *img = XCreateImage(dpy,
-                                       DefaultVisual(dpy, screen),
-                                       DefaultDepth(dpy, screen),
-                                       ZPixmap,
-                                       0,
-                                       (char*)frame_data,
-                                       draw_w, draw_h,
-                                       32,
-                                       dst_stride);
-			if (!img) return 0;
-			if (img) {
-				//char *ptr = img->data; // store it
+    /* An index without any key frame flag is useless for seeking. */
+    if (avi.v.n) {
+        int k, any = 0;
+        for (k = 0; k < avi.v.n; k++)
+            any |= avi.v.c[k].key == KEY_YES;
+        if (!any)
+            for (k = 0; k < avi.v.n; k++)
+                avi.v.c[k].key = KEY_UNKNOWN;
+    }
+    return avi.v.n;
+}
 
-				XPutImage(dpy, win, gc, img, 0, 0, 0, 0, draw_w, draw_h);
+/* No (usable) idx1: walk the movi list. */
+static void avi_scan_movi(void)
+{
+    FILE *f = avi.f;
+    long pos = avi.movi_pos;
+    uint8_t h[8];
 
-				img->data = NULL;  // prevent double free
-				XDestroyImage(img);
-			}
-#ifdef DEBUG
-            // update debug fps
-            fps_debug_update();
-#endif
-			avi->video_idx++;
-			frame_index++;
-			next_frame_t = start_t + (uint64_t)(frame_index * frame_duration_us);
-
-			uint64_t now = now_us();
-			if (now < next_frame_t) {
-				usleep(next_frame_t - now);   // sleep only until next frame deadline
-			}
-			/*if (now > next_frame_t + 50000) {  // video >50ms bagud
-				fprintf(stderr, "Skipping frame to resync\n");
-				continue; // skip drawing this one
-			}*/
+    avi.v.n = avi.a.n = 0;
+    while (pos + 8 <= avi.movi_end) {
+        uint32_t id, sz;
+        int kind;
+        if (fseek(f, pos, SEEK_SET) != 0 || fread(h, 1, 8, f) != 8)
+            break;
+        id = rd32(h);
+        sz = rd32(h + 4);
+        if (id == FCC('L','I','S','T')) {   /* 'rec ' list: step inside */
+            pos += 12;
             continue;
         }
-        
-        // Unknown chunk: just update fps counter and continue
-#ifdef DEBUG
-		fps_debug_update();
+        if (pos + 8 + (long)sz > avi.file_size)
+            break;                          /* truncated file */
+        kind = chunk_kind(id);
+        if (kind == 1)
+            clist_add(&avi.v, (uint32_t)(pos + 8), sz, KEY_UNKNOWN);
+        else if (kind == 2)
+            clist_add(&avi.a, (uint32_t)(pos + 8), sz, KEY_YES);
+        pos += 8 + (long)sz + (long)(sz & 1);
+    }
+}
+
+static int avi_open(const char *path)
+{
+    FILE *f;
+    uint8_t h[12];
+    long riff_end;
+
+    memset(&avi, 0, sizeof(avi));
+    avi.vstream = avi.astream = -1;
+
+    f = fopen(path, "rb");
+    if (!f) {
+        perror(path);
+        return -1;
+    }
+    avi.f = f;
+    fseek(f, 0, SEEK_END);
+    avi.file_size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+
+    if (fread(h, 1, 12, f) != 12 || rd32(h) != FCC('R','I','F','F') ||
+        rd32(h + 8) != FCC('A','V','I',' ')) {
+        fprintf(stderr, "%s: not an AVI file\n", path);
+        return -1;
+    }
+    riff_end = 8 + (long)rd32(h + 4);
+    if (riff_end > avi.file_size)
+        riff_end = avi.file_size;
+
+    while (ftell(f) + 8 <= riff_end && fread(h, 1, 8, f) == 8) {
+        uint32_t id = rd32(h), sz = rd32(h + 4);
+        long start = ftell(f);
+        long next = start + (long)sz + (long)(sz & 1);
+
+        if (id == FCC('L','I','S','T') && fread(h + 8, 1, 4, f) == 4) {
+            uint32_t type = rd32(h + 8);
+            if (type == FCC('h','d','r','l'))
+                avi_parse_hdrl(start + (long)sz);
+            else if (type == FCC('m','o','v','i')) {
+                avi.movi_pos = start + 4;
+                avi.movi_end = start + (long)sz;
+                if (avi.movi_end > avi.file_size)
+                    avi.movi_end = avi.file_size;
+            }
+        } else if (id == FCC('i','d','x','1')) {
+            avi.idx1_pos = start;
+            avi.idx1_size = sz;
+        }
+        if (next <= start - 8 || fseek(f, next, SEEK_SET) != 0)
+            break;
+    }
+
+    if (avi.vstream < 0 || !avi.movi_pos || avi.width <= 0 || avi.height <= 0) {
+        fprintf(stderr, "%s: no video stream found\n", path);
+        return -1;
+    }
+
+    avi.vcodec = video_codec_of(avi.fourcc);
+    if (avi.vcodec == VC_MSMPEG4) {
+        fprintf(stderr, "%s: MS-MPEG4 / DivX 3 video (%.4s) is not supported\n",
+                path, (const char *)&avi.fourcc);
+        return -1;
+    }
+#ifndef WITH_MJPEG
+    if (avi.vcodec == VC_MJPEG) {
+        fprintf(stderr, "%s: Motion-JPEG support was not compiled in (make MJPEG=1)\n", path);
+        return -1;
+    }
 #endif
-	} // main loop                            
+    if (avi.vcodec == VC_NONE) {
+        fprintf(stderr, "%s: unknown video codec '%.4s', trying MPEG-4\n",
+                path, (const char *)&avi.fourcc);
+        avi.vcodec = VC_MPEG4;
+    }
 
-    /* cleanup */
-    audio_close(adev);
+    if (avi.v_rate && avi.v_scale)
+        avi.fps = (double)avi.v_rate / (double)avi.v_scale;
+    else if (avi.avih_us)
+        avi.fps = 1e6 / (double)avi.avih_us;
+    if (avi.fps <= 0.5 || avi.fps > 1000)
+        avi.fps = 25;
 
-    free(bgr_frame);
-    free(chunk_buf);
-    xvid_decoder_destroy(&dec);
-    XDestroyWindow(dpy, win);
-    XCloseDisplay(dpy);
-    fclose(avi->f);
-    free(avi);
+    if (avi.astream >= 0) {
+        if (avi.a_tag == 0x0001 && (avi.a_bits == 8 || avi.a_bits == 16) &&
+            avi.a_channels > 0 && avi.a_align > 0)
+            avi.acodec = AC_PCM;
+        else if (avi.a_tag == 0x0055)
+            avi.acodec = AC_MPA;
+#ifdef WITH_MP2
+        else if (avi.a_tag == 0x0050)
+            avi.acodec = AC_MPA;
+#endif
+        if (avi.acodec == AC_NONE || avi.a_srate <= 0) {
+            fprintf(stderr, "%s: audio format 0x%04x not supported, playing without sound\n",
+                    path, avi.a_tag);
+            avi.acodec = AC_NONE;
+            avi.astream = -1;
+        }
+    }
+
+    if (!avi_load_idx1())
+        avi_scan_movi();
+    if (!avi.v.n) {
+        fprintf(stderr, "%s: no video frames\n", path);
+        return -1;
+    }
+
+    /* Start time (in samples) of every audio chunk, for seeking. */
+    if (avi.a.n) {
+        int k;
+        int64_t bytes = 0;
+        int vbr = avi.acodec == AC_MPA && avi.a_samplesize == 0 &&
+                  avi.a_scale && avi.a_rate;
+        avi.a_start = xrealloc(NULL, (size_t)avi.a.n * sizeof(int64_t));
+        for (k = 0; k < avi.a.n; k++) {
+            if (avi.acodec == AC_PCM)
+                avi.a_start[k] = bytes / avi.a_align;
+            else if (vbr)
+                avi.a_start[k] = (int64_t)((double)k * avi.a_scale *
+                                 avi.a_srate / avi.a_rate + 0.5);
+            else if (avi.a_avgbytes)
+                avi.a_start[k] = (int64_t)((double)bytes * avi.a_srate /
+                                 avi.a_avgbytes + 0.5);
+            else
+                avi.a_start[k] = 0;
+            bytes += avi.a.c[k].size;
+        }
+    }
+    return 0;
+}
+
+static double frame_pts(int i)
+{
+    return (double)i / avi.fps;
+}
+
+static double duration(void)
+{
+    return (double)avi.v.n / avi.fps;
+}
+
+/* ======================================================================
+ * X11 output
+ * ====================================================================== */
+
+static struct {
+    Display *dpy;
+    Window   win;
+    GC       gc;
+    Visual  *vis;
+    int      depth, pb;             /* bytes per pixel: 2 or 4 */
+    int      csp;                   /* Xvid output colour space */
+    Atom     wm_delete;
+
+    int      ww, wh;                /* window size */
+    uint8_t *disp;                  /* window-sized picture */
+    XImage  *img;
+    int      rx, ry, rw, rh;        /* where the video goes in the window */
+    int     *xtab;                  /* scaling: source x for each column */
+
+    uint8_t *dec;                   /* decoded picture, video size */
+    int      have_pic;
+} X;
+
+static int x_open(const char *title)
+{
+    XPixmapFormatValues *pf;
+    XSizeHints hints;
+    int i, n, bpp = 0, scr;
+
+    X.dpy = XOpenDisplay(NULL);
+    if (!X.dpy) {
+        fprintf(stderr, "xvidplay: cannot open X display\n");
+        return -1;
+    }
+    scr = DefaultScreen(X.dpy);
+    X.vis = DefaultVisual(X.dpy, scr);
+    X.depth = DefaultDepth(X.dpy, scr);
+
+    pf = XListPixmapFormats(X.dpy, &n);
+    for (i = 0; pf && i < n; i++)
+        if (pf[i].depth == X.depth)
+            bpp = pf[i].bits_per_pixel;
+    if (pf)
+        XFree(pf);
+
+    if (bpp == 32 && X.vis->red_mask == 0xff0000 &&
+        X.vis->green_mask == 0xff00 && X.vis->blue_mask == 0xff) {
+        X.pb = 4;
+        X.csp = XVID_CSP_BGRA;
+    } else if (bpp == 16 && X.vis->red_mask == 0xf800 &&
+               X.vis->green_mask == 0x7e0 && X.vis->blue_mask == 0x1f) {
+        X.pb = 2;
+        X.csp = XVID_CSP_RGB565;
+    } else if (bpp == 16 && X.vis->red_mask == 0x7c00 &&
+               X.vis->green_mask == 0x3e0 && X.vis->blue_mask == 0x1f) {
+        X.pb = 2;
+        X.csp = XVID_CSP_RGB555;
+    } else {
+        fprintf(stderr, "xvidplay: unsupported display (depth %d, %d bpp)\n",
+                X.depth, bpp);
+        return -1;
+    }
+
+    X.ww = avi.width;
+    X.wh = avi.height;
+    X.win = XCreateSimpleWindow(X.dpy, RootWindow(X.dpy, scr), 0, 0,
+                                (unsigned)X.ww, (unsigned)X.wh, 0,
+                                BlackPixel(X.dpy, scr), BlackPixel(X.dpy, scr));
+    /* No background: the server never clears the window to a colour before
+     * we repaint it, so moving or uncovering it does not flicker. */
+    XSetWindowBackgroundPixmap(X.dpy, X.win, None);
+    XSelectInput(X.dpy, X.win, ExposureMask | KeyPressMask | ButtonPressMask |
+                 StructureNotifyMask);
+    X.wm_delete = XInternAtom(X.dpy, "WM_DELETE_WINDOW", False);
+    XSetWMProtocols(X.dpy, X.win, &X.wm_delete, 1);
+    hints.flags = PMinSize;
+    hints.min_width = 32;
+    hints.min_height = 32;
+    XSetWMNormalHints(X.dpy, X.win, &hints);
+    XStoreName(X.dpy, X.win, title);
+    XSetIconName(X.dpy, X.win, title);
+    X.gc = DefaultGC(X.dpy, scr);
+    XMapWindow(X.dpy, X.win);
+    return 0;
+}
+
+/* (Re)allocate the window-sized picture and work out the scaling. */
+static void x_resize(void)
+{
+    int i;
+
+    if (X.img) {
+        X.img->data = NULL;         /* X.disp is ours */
+        XDestroyImage(X.img);
+        X.img = NULL;
+    }
+    X.disp = xrealloc(X.disp, (size_t)X.ww * X.wh * X.pb);
+    memset(X.disp, 0, (size_t)X.ww * X.wh * X.pb);   /* black borders */
+    X.img = XCreateImage(X.dpy, X.vis, (unsigned)X.depth, ZPixmap, 0,
+                         (char *)X.disp, (unsigned)X.ww, (unsigned)X.wh,
+                         X.pb == 4 ? 32 : 16, X.ww * X.pb);
+    if (!X.img) {
+        fprintf(stderr, "xvidplay: XCreateImage failed\n");
+        exit(1);
+    }
+    X.img->byte_order = LSBFirst;   /* our pixels; Xlib swaps if needed */
+
+    /* keep the aspect ratio, centre the picture */
+    X.rw = X.ww;
+    X.rh = (int)((long)X.ww * avi.height / avi.width);
+    if (X.rh > X.wh) {
+        X.rh = X.wh;
+        X.rw = (int)((long)X.wh * avi.width / avi.height);
+    }
+    if (X.rw < 1) X.rw = 1;
+    if (X.rh < 1) X.rh = 1;
+    X.rx = (X.ww - X.rw) / 2;
+    X.ry = (X.wh - X.rh) / 2;
+
+    X.xtab = xrealloc(X.xtab, (size_t)X.rw * sizeof(int));
+    for (i = 0; i < X.rw; i++)
+        X.xtab[i] = (int)((long)i * avi.width / X.rw);
+}
+
+/* Scale the decoded picture into the window picture. */
+static void x_render(void)
+{
+    int y, x, sstride = avi.width * X.pb, dstride = X.ww * X.pb;
+
+    for (y = 0; y < X.rh; y++) {
+        const uint8_t *s = X.dec + (size_t)((long)y * avi.height / X.rh) * sstride;
+        uint8_t *d = X.disp + (size_t)(X.ry + y) * dstride + (size_t)X.rx * X.pb;
+        if (X.rw == avi.width) {
+            memcpy(d, s, (size_t)X.rw * X.pb);
+        } else if (X.pb == 4) {
+            const uint32_t *s4 = (const uint32_t *)s;
+            uint32_t *d4 = (uint32_t *)d;
+            for (x = 0; x < X.rw; x++)
+                d4[x] = s4[X.xtab[x]];
+        } else {
+            const uint16_t *s2 = (const uint16_t *)s;
+            uint16_t *d2 = (uint16_t *)d;
+            for (x = 0; x < X.rw; x++)
+                d2[x] = s2[X.xtab[x]];
+        }
+    }
+}
+
+static void x_put(void)
+{
+    XPutImage(X.dpy, X.win, X.gc, X.img, 0, 0, 0, 0,
+              (unsigned)X.ww, (unsigned)X.wh);
+    /* Wait for the server: a slow server then costs us late (dropped)
+     * frames instead of an ever longer queue of old ones. */
+    XSync(X.dpy, False);
+}
+
+/* ======================================================================
+ * video decoding
+ * ====================================================================== */
+
+static struct {
+    void    *xvid;
+    uint8_t *buf;                   /* compressed frame (+ padding) */
+    int      next;                  /* next chunk to decode */
+    int      have;                  /* a decoded frame is waiting */
+    int      pic;                   /* ... and it changed the picture */
+    double   pts;                   /* ... its time */
+    int      discont;               /* first decode after a jump */
+    int      preview;               /* show the next frame at once */
+    double   last_shown;            /* wall time */
+} V;
+
+static int video_decode(int i);
+
+static int video_init(void)
+{
+    xvid_gbl_init_t gi;
+    xvid_dec_create_t dc;
+
+    V.buf = xrealloc(NULL, (size_t)avi.v.max + 64);
+    X.dec = xrealloc(NULL, (size_t)avi.width * avi.height * X.pb);
+    memset(X.dec, 0, (size_t)avi.width * avi.height * X.pb);
+
+    if (avi.vcodec != VC_MPEG4)
+        return 0;
+
+    memset(&gi, 0, sizeof(gi));
+    gi.version = XVID_VERSION;
+    xvid_global(NULL, XVID_GBL_INIT, &gi, NULL);
+
+    memset(&dc, 0, sizeof(dc));
+    dc.version = XVID_VERSION;
+    dc.width = avi.width;
+    dc.height = avi.height;
+    if (xvid_decore(NULL, XVID_DEC_CREATE, &dc, NULL) < 0) {
+        fprintf(stderr, "xvidplay: cannot create Xvid decoder\n");
+        return -1;
+    }
+    V.xvid = dc.handle;
+    /* Let the decoder see the stream headers (VOL) of the first frame, in
+     * case the file has them only there and we start somewhere else. */
+    video_decode(0);
+    return 0;
+}
+
+/* The stream says the picture has another size than the AVI header. */
+static void video_set_size(int w, int h)
+{
+    if (w <= 0 || h <= 0 || (w == avi.width && h == avi.height))
+        return;
+    fprintf(stderr, "xvidplay: picture is %dx%d (header said %dx%d)\n",
+            w, h, avi.width, avi.height);
+    avi.width = w;
+    avi.height = h;
+    X.dec = xrealloc(X.dec, (size_t)w * h * X.pb);
+    memset(X.dec, 0, (size_t)w * h * X.pb);
+    x_resize();
+}
+
+#ifdef WITH_MJPEG
+static int mjpeg_decode(const uint8_t *bs, int len)
+{
+    int w, h, n, x, y;
+    uint8_t *rgb = stbi_load_from_memory(bs, len, &w, &h, &n, 3);
+
+    if (!rgb)
+        return 0;
+    if (w != avi.width || h != avi.height)
+        video_set_size(w, h);
+    for (y = 0; y < h; y++) {
+        const uint8_t *s = rgb + (size_t)y * w * 3;
+        uint8_t *d = X.dec + (size_t)y * w * X.pb;
+        for (x = 0; x < w; x++, s += 3) {
+            if (X.pb == 4) {
+                d[4 * x] = s[2];
+                d[4 * x + 1] = s[1];
+                d[4 * x + 2] = s[0];
+                d[4 * x + 3] = 0;
+            } else if (X.csp == XVID_CSP_RGB565) {
+                ((uint16_t *)d)[x] = (uint16_t)(((s[0] >> 3) << 11) |
+                                     ((s[1] >> 2) << 5) | (s[2] >> 3));
+            } else {
+                ((uint16_t *)d)[x] = (uint16_t)(((s[0] >> 3) << 10) |
+                                     ((s[1] >> 3) << 5) | (s[2] >> 3));
+            }
+        }
+    }
+    stbi_image_free(rgb);
+    return 1;
+}
+#endif
+
+/* Decode video chunk i. Returns 1 if X.dec holds a new picture. */
+static int video_decode(int i)
+{
+    const chunk_t *c = &avi.v.c[i];
+    uint8_t *bs = V.buf;
+    int len = (int)c->size, got = 0;
+
+    if (!len)
+        return 0;                   /* dropped frame: repeat the last one */
+    if (fseek(avi.f, (long)c->pos, SEEK_SET) != 0 ||
+        fread(V.buf, 1, c->size, avi.f) != c->size)
+        return 0;
+    memset(V.buf + c->size, 0, 64); /* Xvid reads 32 bits at a time */
+
+#ifdef WITH_MJPEG
+    if (avi.vcodec == VC_MJPEG)
+        return mjpeg_decode(V.buf, len);
+#endif
+
+    while (len > 1 && !got) {
+        xvid_dec_frame_t fr;
+        xvid_dec_stats_t st;
+        int used;
+
+        memset(&fr, 0, sizeof(fr));
+        memset(&st, 0, sizeof(st));
+        fr.version = XVID_VERSION;
+        st.version = XVID_VERSION;
+        /* An AVI holds one frame per chunk in decode order (VfW style):
+         * low-delay mode handles packed B-frames and placeholders. */
+        fr.general = XVID_LOWDELAY;
+        if (V.discont) {
+            fr.general |= XVID_DISCONTINUITY;
+            V.discont = 0;
+        }
+        fr.bitstream = bs;
+        fr.length = len;
+        fr.output.plane[0] = X.dec;
+        fr.output.stride[0] = avi.width * X.pb;
+        fr.output.csp = X.csp;
+
+        used = xvid_decore(V.xvid, XVID_DEC_DECODE, &fr, &st);
+        if (used < 0)
+            break;
+        if (st.type == XVID_TYPE_VOL)
+            video_set_size(st.data.vol.width, st.data.vol.height);
+        else if (st.type > 0)
+            got = 1;
+        if (used == 0)
+            break;
+        bs += used;
+        len -= used;
+    }
+    return got;
+}
+
+/* Is video chunk i a key frame? Looks at the data if the index can't say. */
+static int video_is_key(int i)
+{
+    chunk_t *c = &avi.v.c[i];
+
+    if (c->key == KEY_UNKNOWN) {
+        uint8_t b[512];         /* VOS/VOL headers may come before the VOP */
+        size_t n = c->size < sizeof(b) ? c->size : sizeof(b), j;
+        c->key = KEY_NO;
+        if (avi.vcodec == VC_MJPEG)
+            c->key = c->size ? KEY_YES : KEY_NO;
+        else if (c->size > 32 &&   /* not a placeholder / not-coded VOP */
+                 fseek(avi.f, (long)c->pos, SEEK_SET) == 0 &&
+                 fread(b, 1, n, avi.f) == n) {
+            for (j = 0; j + 4 < n; j++)
+                if (b[j] == 0 && b[j + 1] == 0 && b[j + 2] == 1 && b[j + 3] == 0xb6) {
+                    if ((b[j + 4] >> 6) == 0)   /* I-VOP */
+                        c->key = KEY_YES;
+                    break;
+                }
+        }
+    }
+    return c->key == KEY_YES;
+}
+
+/* Position video for time t: start decoding at the key frame before it.
+ * Returns the frame to show first; frames before it are decoded silently. */
+static int video_seek(double t, double from)
+{
+    int f = (int)(t * avi.fps + 1e-6), cur = (int)(from * avi.fps), k;
+
+    if (f >= avi.v.n) f = avi.v.n - 1;
+    if (f < 0) f = 0;
+    k = f;
+    while (k > 0 && !video_is_key(k))
+        k--;
+    V.next = k;
+    V.have = 0;
+    V.discont = 1;
+    /* Jumping forward must not land before where we are. */
+    if (t > from && f <= cur) {
+        int j;
+        for (j = cur + 1; j < avi.v.n; j++)
+            if (video_is_key(j)) {
+                V.next = j;
+                return j;
+            }
+    }
+    return f;
+}
+
+/* Decode up to (not including) frame f without showing anything. */
+static void video_skip_to(int f)
+{
+    while (V.next < f) {
+        if (video_decode(V.next))
+            X.have_pic = 1;
+        V.next++;
+    }
+}
+
+/* ======================================================================
+ * audio
+ * ====================================================================== */
+
+#define PCM_MAX 4608                /* frames held in A.pcm */
+
+static struct {
+    int      enabled;               /* the file has playable sound */
+    int      open;                  /* device open */
+    enum audio_backend backend;     /* reused when reopening */
+    int      rate;
+    int      muted;
+
+    int      next;                  /* next audio chunk */
+    int      eof;
+    int64_t  wr;                    /* stream sample of the next sample written */
+    int64_t  skip;                  /* decoded samples still to discard */
+    int64_t  dev_written;           /* since the device was opened */
+    double   open_time;
+    double   start_pts;
+    int      started;               /* the device has begun to play */
+
+    mp3dec_t mp3;
+    uint8_t *in;                    /* compressed input */
+    int      in_len, in_cap;
+    int16_t *pcm;                   /* decoded, stereo */
+    int      pcm_len, pcm_pos, pcm_cap;
+} A;
+
+static const int16_t silence[2 * 1024];
+
+static int audio_read_chunk(uint8_t *dst)
+{
+    const chunk_t *c = &avi.a.c[A.next++];
+    if (fseek(avi.f, (long)c->pos, SEEK_SET) != 0 ||
+        fread(dst, 1, c->size, avi.f) != c->size)
+        return 0;
+    return (int)c->size;
+}
+
+static int mpa_frame_samples(const mp3dec_frame_info_t *fi)
+{
+    if (fi->layer == 1) return 384;
+    if (fi->layer == 3 && fi->hz < 32000) return 576;
+    return 1152;
+}
+
+/* Decode the next piece of sound into A.pcm. Returns frames, 0 at the end. */
+static int audio_decode_more(void)
+{
+    A.pcm_pos = A.pcm_len = 0;
+
+    if (avi.acodec == AC_PCM) {
+        while (A.next < avi.a.n) {
+            int bytes = audio_read_chunk(A.in), n = bytes / avi.a_align, k, ch;
+            const uint8_t *p = A.in;
+            if (n > A.pcm_cap) {
+                A.pcm_cap = n;
+                A.pcm = xrealloc(A.pcm, (size_t)n * 2 * sizeof(int16_t));
+            }
+            for (k = 0; k < n; k++, p += avi.a_align)
+                for (ch = 0; ch < 2; ch++) {
+                    int c = ch < avi.a_channels ? ch : 0;
+                    A.pcm[2 * k + ch] = avi.a_bits == 8
+                        ? (int16_t)((p[c] - 128) << 8)
+                        : (int16_t)rd16(p + 2 * c);
+                }
+            if (n > 0)
+                return A.pcm_len = n;
+        }
+        return 0;
+    }
+
+    for (;;) {
+        mp3dec_frame_info_t fi;
+        int16_t out[MINIMP3_MAX_SAMPLES_PER_FRAME];
+        int n, k;
+
+        /* keep enough input for minimp3 to find and check a frame */
+        while (A.in_len < 16384 && A.next < avi.a.n) {
+            int len = audio_read_chunk(A.in + A.in_len);
+            A.in_len += len;
+        }
+        if (A.in_len == 0)
+            return 0;
+
+        memset(&fi, 0, sizeof(fi));
+        n = mp3dec_decode_frame(&A.mp3, A.in, A.in_len, out, &fi);
+        if (fi.frame_bytes == 0) {          /* nothing decodable left */
+            A.in_len = 0;
+            continue;
+        }
+        A.in_len -= fi.frame_bytes;
+        memmove(A.in, A.in + fi.frame_bytes, (size_t)A.in_len);
+
+        if (n == 0) {
+            if (fi.hz <= 0)
+                continue;                   /* skipped junk */
+            /* A frame that could not be decoded (e.g. its bit reservoir
+             * lies before a jump): keep the time line with silence. */
+            n = mpa_frame_samples(&fi);
+            memset(A.pcm, 0, (size_t)n * 2 * sizeof(int16_t));
+        } else if (fi.channels == 1) {
+            for (k = 0; k < n; k++)
+                A.pcm[2 * k] = A.pcm[2 * k + 1] = out[k];
+        } else {
+            memcpy(A.pcm, out, (size_t)n * 2 * sizeof(int16_t));
+        }
+        return A.pcm_len = n;
+    }
+}
+
+static int audio_queued(void)
+{
+    int q = audio_queued_frames();
+    if (q < 0) {        /* backend can't tell: assume it plays in real time */
+        double played = (now_s() - A.open_time) * A.rate;
+        q = (int)((double)A.dev_written - played);
+        if (q < 0)
+            q = 0;
+    }
+    return q;
+}
+
+/* Time of the sound being heard now. */
+static double audio_clock(void)
+{
+    double q = audio_queued();
+    return ((double)A.wr - q) / A.rate;
+}
+
+/* Keep about AUDIO_TARGET_MS of sound queued, without blocking for long. */
+static void audio_fill(void)
+{
+    int target;
+
+    if (!A.open)
+        return;
+    target = A.rate * AUDIO_TARGET_MS / 1000 + audio_fragment_frames();
+
+    for (;;) {
+        int n;
+        double t0;
+
+        if (A.pcm_pos >= A.pcm_len && !audio_decode_more()) {
+            A.eof = 1;
+            return;
+        }
+        n = A.pcm_len - A.pcm_pos;
+        if (A.skip > 0) {
+            if (n > A.skip)
+                n = (int)A.skip;
+            A.pcm_pos += n;
+            A.skip -= n;
+            continue;
+        }
+        if (audio_queued() >= target)
+            return;
+        if (n > 1024)
+            n = 1024;
+        t0 = now_s();
+        if (audio_write(A.muted ? silence : A.pcm + 2 * A.pcm_pos, n) < 0) {
+            fprintf(stderr, "xvidplay: sound device failed, continuing without sound\n");
+            audio_drop();
+            A.open = A.enabled = 0;
+            return;
+        }
+        A.pcm_pos += n;
+        A.wr += n;
+        A.dev_written += n;
+        if (now_s() - t0 > 0.004)
+            return;                 /* the device was full: let video run */
+    }
+}
+
+/* Position the sound at time t (sample exact). */
+static void audio_seek(double t)
+{
+    int64_t s = (int64_t)(t * avi.a_srate + 0.5);
+    int lo = 0, hi = avi.a.n - 1;
+
+    while (lo < hi) {               /* last chunk starting at or before s */
+        int mid = (lo + hi + 1) / 2;
+        if (avi.a_start[mid] <= s) lo = mid;
+        else hi = mid - 1;
+    }
+    A.next = lo;
+    A.wr = s;
+    A.skip = avi.a.n ? s - avi.a_start[lo] : 0;
+    if (A.skip < 0)
+        A.skip = 0;
+    A.eof = 0;
+    A.in_len = A.pcm_len = A.pcm_pos = 0;
+    mp3dec_init(&A.mp3);
+}
+
+/* Throw away what is queued and start the sound again at time t. */
+static void audio_restart(double t, int open)
+{
+    if (A.open) {
+        audio_drop();
+        A.open = 0;
+    }
+    if (!A.enabled)
+        return;
+    audio_seek(t);
+    if (!open)
+        return;
+
+    if ((A.backend != AUDIO_BACKEND_NONE
+             ? audio_init_backend(A.backend, A.rate, 2)
+             : audio_init(A.rate, 2)) != 0) {
+        fprintf(stderr, "xvidplay: no sound device, playing without sound\n");
+        A.enabled = 0;
+        return;
+    }
+    A.backend = audio_get_backend();
+    A.open = 1;
+    A.open_time = now_s();
+    A.dev_written = 0;
+    A.start_pts = t;
+    A.started = 0;
+}
+
+static int audio_init_stream(void)
+{
+    if (avi.acodec == AC_NONE || !avi.a.n)
+        return 0;
+    A.enabled = 1;
+    A.rate = avi.a_srate;
+    A.in_cap = 16384 + (int)avi.a.max;
+    A.in = xrealloc(NULL, (size_t)A.in_cap);
+    A.pcm_cap = PCM_MAX;
+    A.pcm = xrealloc(NULL, (size_t)PCM_MAX * 2 * sizeof(int16_t));
+    return 1;
+}
+
+/* ======================================================================
+ * clock
+ * ====================================================================== */
+
+static struct {
+    double pts, wall;               /* the clock read pts at wall time */
+    double last;
+} C;
+
+static double clock_now(void)
+{
+    return C.pts + (now_s() - C.wall);
+}
+
+static void clock_set(double pts)
+{
+    C.pts = pts;
+    C.wall = C.last = now_s();
+}
+
+/* Follow the sound card: small differences are smoothed, big ones are
+ * taken at once. OSS reports the queue in whole fragments and never too
+ * little, so its readings are a lower bound of the real time: there the
+ * clock follows the highest readings and only slowly moves down. A reading
+ * is exact just after the queue drops a fragment, which is before we top
+ * it up again, so this runs before audio_fill(). */
+static void clock_sync(void)
+{
+    double t, a, e, k;
+
+    if (!A.open || (A.eof && audio_queued() == 0))
+        return;                     /* no sound: the clock runs freely */
+    t = now_s();
+    a = audio_clock();
+    if (!A.started) {
+        /* hold the picture until the sound has really started */
+        if (a > A.start_pts + 0.001 || t - A.open_time > 0.5)
+            A.started = 1;
+        else {
+            clock_set(A.start_pts);
+            return;
+        }
+    }
+    e = a - (C.pts + t - C.wall);
+    if (A.backend == AUDIO_BACKEND_OSS) {
+        double frag = (double)audio_fragment_frames() / A.rate;
+        if (e > 0.2 || e < -(frag + 0.2)) {
+            C.pts = a;
+            C.wall = t;
+        } else if (e > 0) {
+            C.pts += e;
+        } else {
+            k = (t - C.last) / 4.0;
+            C.pts += e * (k > 1 ? 1 : k);
+        }
+    } else if (fabs(e) > 0.2) {
+        C.pts = a;
+        C.wall = t;
+    } else {
+        k = (t - C.last) / 0.3;
+        C.pts += e * (k > 1 ? 1 : k);
+    }
+    C.last = t;
+}
+
+#ifdef XVIDPLAY_TRACE
+/* test builds: the simulated sound device tells what is really heard */
+extern int audio_sim_true_queued(void) __attribute__((weak));
+#endif
+
+/* ======================================================================
+ * player
+ * ====================================================================== */
+
+static struct {
+    const char *name;
+    int    quit, paused;
+    double pause_pts;               /* position while paused */
+    int    seek_req;
+    double seek_to, seek_from;
+    int    need_put;
+} P;
+
+static double position(void)
+{
+    if (P.seek_req)
+        return P.seek_to;
+    return P.paused ? P.pause_pts : clock_now();
+}
+
+static void set_title(void)
+{
+    char t[512];
+    snprintf(t, sizeof(t), "xvidplay - %s%s%s", P.name,
+             P.paused ? " [paused]" : "", A.muted ? " [muted]" : "");
+    XStoreName(X.dpy, X.win, t);
+}
+
+static void request_seek(double t)
+{
+    if (!P.seek_req)
+        P.seek_from = position();
+    if (t < 0) t = 0;
+    if (t > duration()) t = duration();
+    P.seek_to = t;
+    P.seek_req = 1;
+}
+
+static void do_seek(void)
+{
+    int f = video_seek(P.seek_to, P.seek_from);
+    double pts = frame_pts(f);
+#ifdef XVIDPLAY_TRACE
+    double t0 = now_s();
+    int k = V.next;
+#endif
+
+    video_skip_to(f);
+#ifdef XVIDPLAY_TRACE
+    fprintf(stderr, "TRACE seek %.3f -> frame %d (key %d, %.1f ms)\n",
+            P.seek_to, f, k, (now_s() - t0) * 1000);
+#endif
+
+    P.seek_req = 0;
+    V.preview = 1;
+    if (P.paused) {
+        P.pause_pts = pts;
+    } else {
+        audio_restart(pts, 1);
+        clock_set(pts);
+    }
+}
+
+static void toggle_pause(void)
+{
+    if (!P.paused) {
+        P.pause_pts = clock_now();
+        if (A.open) {
+            audio_drop();
+            A.open = 0;
+        }
+        P.paused = 1;
+    } else {
+        P.paused = 0;
+        audio_restart(P.pause_pts, 1);
+        clock_set(P.pause_pts);
+    }
+    set_title();
+}
+
+static void toggle_mute(void)
+{
+    A.muted = !A.muted;
+    if (A.open) {                   /* make it heard at once */
+        double pts = clock_now();
+        audio_restart(pts, 1);
+        clock_set(pts);
+    }
+    set_title();
+}
+
+static void present(void)
+{
+#ifdef XVIDPLAY_TRACE
+    if (A.open && audio_sim_true_queued)
+        fprintf(stderr, "TRACE pts=%.4f clock=%.4f heard=%.4f\n", V.pts,
+                clock_now(), (double)(A.wr - audio_sim_true_queued()) / A.rate);
+    else
+        fprintf(stderr, "TRACE pts=%.4f clock=%.4f\n", V.pts, clock_now());
+#endif
+    x_render();
+    x_put();
+    X.have_pic = 1;
+    V.last_shown = now_s();
+}
+
+static void handle_events(void)
+{
+    int resized = 0;
+
+    while (XPending(X.dpy)) {
+        XEvent ev;
+        XNextEvent(X.dpy, &ev);
+        switch (ev.type) {
+        case Expose:
+            if (ev.xexpose.count == 0)
+                P.need_put = 1;
+            break;
+        case ConfigureNotify:
+            if (ev.xconfigure.width != X.ww || ev.xconfigure.height != X.wh) {
+                X.ww = ev.xconfigure.width;
+                X.wh = ev.xconfigure.height;
+                resized = 1;
+            }
+            break;
+        case ClientMessage:
+            if ((Atom)ev.xclient.data.l[0] == X.wm_delete)
+                P.quit = 1;
+            break;
+        case ButtonPress:
+            if (ev.xbutton.button == Button1 && X.ww > 0)
+                request_seek((double)ev.xbutton.x / X.ww * duration());
+            else if (ev.xbutton.button == Button4)
+                request_seek(position() + 10);
+            else if (ev.xbutton.button == Button5)
+                request_seek(position() - 10);
+            break;
+        case KeyPress:
+            switch (XLookupKeysym(&ev.xkey, 0)) {
+            case XK_q: case XK_Escape: P.quit = 1; break;
+            case XK_space: case XK_p:  toggle_pause(); break;
+            case XK_m:                 toggle_mute(); break;
+            case XK_Right:             request_seek(position() + 10); break;
+            case XK_Left:              request_seek(position() - 10); break;
+            case XK_Up:                request_seek(position() + 60); break;
+            case XK_Down:              request_seek(position() - 60); break;
+            case XK_Page_Up:           request_seek(position() + 600); break;
+            case XK_Page_Down:         request_seek(position() - 600); break;
+            case XK_Home:              request_seek(0); break;
+            default: break;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    /* many resize/expose events in a row cost one repaint */
+    if (resized) {
+        x_resize();
+        if (X.have_pic)
+            x_render();
+        P.need_put = 1;
+    }
+    if (P.need_put) {
+        P.need_put = 0;
+        x_put();
+    }
+}
+
+/* Sleep until an X event arrives or timeout seconds pass (<0: forever). */
+static void wait_events(double timeout)
+{
+    int fd = ConnectionNumber(X.dpy);
+    fd_set rf;
+    struct timeval tv;
+
+    XFlush(X.dpy);
+    if (XPending(X.dpy))
+        return;
+    FD_ZERO(&rf);
+    FD_SET(fd, &rf);
+    if (timeout >= 0) {
+        tv.tv_sec = (long)timeout;
+        tv.tv_usec = (long)((timeout - (double)tv.tv_sec) * 1e6);
+    }
+    select(fd + 1, &rf, NULL, NULL, timeout >= 0 ? &tv : NULL);
+}
+
+static void usage(void)
+{
+    fprintf(stderr,
+        "usage: xvidplay [-s seconds] [-m] [-n] file.avi\n"
+        "  -s t   start at t seconds\n"
+        "  -m     start muted\n"
+        "  -n     no sound\n"
+        "keys: space pause, m mute, left/right 10 s, down/up 1 min,\n"
+        "      pgdn/pgup 10 min, home start, q quit; click to jump\n");
+}
+
+int main(int argc, char **argv)
+{
+    double start = 0;
+    int opt, nosound = 0;
+    char title[512];
+
+    while ((opt = getopt(argc, argv, "s:mnh")) != -1) {
+        switch (opt) {
+        case 's': start = atof(optarg); break;
+        case 'm': A.muted = 1; break;
+        case 'n': nosound = 1; break;
+        default: usage(); return opt == 'h' ? 0 : 1;
+        }
+    }
+    if (optind != argc - 1) {
+        usage();
+        return 1;
+    }
+    P.name = argv[optind];
+    if (avi_open(P.name) < 0)
+        return 1;
+
+    fprintf(stderr, "%s: %dx%d %.3f fps %.4s, %d frames (%d:%02d)",
+            P.name, avi.width, avi.height, avi.fps, (const char *)&avi.fourcc,
+            avi.v.n, (int)duration() / 60, (int)duration() % 60);
+    if (avi.acodec != AC_NONE)
+        fprintf(stderr, ", %s %d Hz %d ch", avi.acodec == AC_PCM ? "PCM" : "MPEG audio",
+                avi.a_srate, avi.a_channels);
+    fprintf(stderr, "\n");
+
+    snprintf(title, sizeof(title), "xvidplay - %s", P.name);
+    if (x_open(title) < 0)
+        return 1;
+    x_resize();
+    if (video_init() < 0)
+        return 1;
+    if (!nosound)
+        audio_init_stream();
+    set_title();
+
+    /* first picture and sound */
+    P.seek_from = -1;
+    P.seek_to = start > 0 ? start : 0;
+    do_seek();
+
+    while (!P.quit) {
+        double wait, c;
+
+        handle_events();
+        if (P.quit)
+            break;
+        if (P.seek_req)
+            do_seek();
+        if (P.paused && !V.preview) {
+            wait_events(-1);
+            continue;
+        }
+
+        clock_sync();               /* before writing: see clock_sync() */
+        audio_fill();
+
+        if (!V.have && V.next < avi.v.n) {
+            V.pts = frame_pts(V.next);
+            V.pic = video_decode(V.next);
+            V.next++;
+            V.have = 1;
+        }
+        if (V.have) {
+            c = clock_now();
+            if (V.preview || V.pts <= c) {
+                /* too late: skip showing it, unless nothing was shown
+                 * for a while (decoding can't keep up) */
+                int late = !V.preview && c - V.pts > 2.0 / avi.fps &&
+                           V.next < avi.v.n && now_s() - V.last_shown < 0.25;
+                if (V.pic && !late) {
+                    present();
+                    V.preview = 0;
+                } else if (V.preview && ++V.preview > 8) {
+                    V.preview = 0;  /* give up waiting for a picture */
+                }
+                V.have = 0;
+                continue;
+            }
+        }
+
+        if (!V.have && V.next >= avi.v.n && (!A.open || A.eof))
+            break;                  /* the end */
+
+        wait = A.open ? 0.010 : 0.050;
+        if (V.have) {
+            double d = V.pts - clock_now();
+            if (d < wait)
+                wait = d;
+        }
+        wait_events(wait > 0 ? wait : 0);
+    }
+
+    if (A.open) {
+        if (P.quit)
+            audio_drop();
+        else
+            audio_close();          /* let the last sound play out */
+    }
+    if (V.xvid)
+        xvid_decore(V.xvid, XVID_DEC_DESTROY, NULL, NULL);
+    XCloseDisplay(X.dpy);
+    fclose(avi.f);
     return 0;
 }

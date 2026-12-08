@@ -1,0 +1,7 @@
+/build/
+/xvidplay
+/xvidplay-sim
+/test/clips/
+*.o
+test/xkey
+test/trace.txt
