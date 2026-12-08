@@ -8,7 +8,9 @@
  *   output: X11 (XPutImage), sound through audio.c (Pulse, OSS, TinyALSA)
  *
  * Single threaded. The sound card is the master clock: a picture is shown
- * when the sound that belongs to it is being heard.
+ * when the sound that belongs to it is being heard. The program never waits
+ * for the X server, so a busy or frozen server (window moves) can cost
+ * pictures but not sound.
  *
  * Keys: space/p pause, m mute, left/right -/+10 s, down/up -/+1 min,
  *       page down/up -/+10 min, home start, q/esc quit.
@@ -23,11 +25,18 @@
 #include <time.h>
 #include <unistd.h>
 #include <sys/select.h>
+#include <poll.h>
 #include <sys/time.h>
 
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
+#include <X11/Xatom.h>
+#ifdef WITH_XSHM
+#include <sys/ipc.h>
+#include <sys/shm.h>
+#include <X11/extensions/XShm.h>
+#endif
 
 #include <xvid.h>
 #include "audio.h"
@@ -50,12 +59,16 @@
 /* How much sound is kept queued in the device. More is safer against
  * stalls (window moves, slow X server), less makes pause/seek snappier. */
 #ifndef AUDIO_TARGET_MS
-#define AUDIO_TARGET_MS 200
+#define AUDIO_TARGET_MS 500
 #endif
 
 /* ======================================================================
  * small helpers
  * ====================================================================== */
+
+#ifndef CLOCK_MONOTONIC         /* old uclibc */
+#define CLOCK_MONOTONIC CLOCK_REALTIME
+#endif
 
 static double now_s(void)
 {
@@ -522,6 +535,21 @@ static struct {
 
     uint8_t *dec;                   /* decoded picture, video size */
     int      have_pic;
+
+    /* At most one picture is on its way to the server. After it we send a
+     * marker (a property change, or the MIT-SHM completion event) and send
+     * the next picture only when the server has answered. */
+    Atom     fence;
+    int      pending;               /* a picture is with the server */
+    double   pending_since;
+    int      want_put;              /* the window needs repainting */
+    int      strip_y;               /* XPutImage: next row to send, -1 = none */
+    int      dirty;                 /* X.dec is newer than X.disp */
+#ifdef WITH_XSHM
+    int      shm;                   /* MIT-SHM in use */
+    int      shm_event;
+    XShmSegmentInfo shminfo;
+#endif
 } X;
 
 static int x_open(const char *title)
@@ -573,7 +601,15 @@ static int x_open(const char *title)
      * we repaint it, so moving or uncovering it does not flicker. */
     XSetWindowBackgroundPixmap(X.dpy, X.win, None);
     XSelectInput(X.dpy, X.win, ExposureMask | KeyPressMask | ButtonPressMask |
-                 StructureNotifyMask);
+                 StructureNotifyMask | PropertyChangeMask);
+    X.fence = XInternAtom(X.dpy, "_XVIDPLAY_FENCE", False);
+    X.strip_y = -1;
+#ifdef WITH_XSHM
+    if (XShmQueryExtension(X.dpy)) {
+        X.shm = 1;
+        X.shm_event = XShmGetEventBase(X.dpy) + ShmCompletion;
+    }
+#endif
     X.wm_delete = XInternAtom(X.dpy, "WM_DELETE_WINDOW", False);
     XSetWMProtocols(X.dpy, X.win, &X.wm_delete, 1);
     hints.flags = PMinSize;
@@ -587,21 +623,105 @@ static int x_open(const char *title)
     return 0;
 }
 
+#ifdef WITH_XSHM
+static int shm_failed;
+static int shm_error(Display *d, XErrorEvent *e)
+{
+    (void)d; (void)e;
+    shm_failed = 1;
+    return 0;
+}
+
+static void shm_free(void)
+{
+    if (!X.shminfo.shmaddr)
+        return;
+    XShmDetach(X.dpy, &X.shminfo);
+    shmdt(X.shminfo.shmaddr);
+    X.shminfo.shmaddr = NULL;
+    X.disp = NULL;
+}
+
+/* Put the window picture in shared memory. 0 if that is not possible
+ * (e.g. a display on another machine). */
+static int shm_create(void)
+{
+    size_t size = (size_t)X.ww * X.wh * X.pb;
+    int (*old)(Display *, XErrorEvent *);
+
+    X.img = XShmCreateImage(X.dpy, X.vis, (unsigned)X.depth, ZPixmap, NULL,
+                            &X.shminfo, (unsigned)X.ww, (unsigned)X.wh);
+    if (!X.img)
+        return 0;
+    X.shminfo.shmid = shmget(IPC_PRIVATE, size, IPC_CREAT | 0600);
+    if (X.shminfo.shmid < 0)
+        goto fail;
+    X.shminfo.shmaddr = shmat(X.shminfo.shmid, NULL, 0);
+    shmctl(X.shminfo.shmid, IPC_RMID, NULL);    /* freed at the last detach */
+    if (X.shminfo.shmaddr == (char *)-1) {
+        X.shminfo.shmaddr = NULL;
+        goto fail;
+    }
+    X.shminfo.readOnly = True;
+    shm_failed = 0;
+    old = XSetErrorHandler(shm_error);
+    XShmAttach(X.dpy, &X.shminfo);
+    XSync(X.dpy, False);
+    XSetErrorHandler(old);
+    if (shm_failed) {
+        shmdt(X.shminfo.shmaddr);
+        X.shminfo.shmaddr = NULL;
+        goto fail;
+    }
+    X.img->data = X.shminfo.shmaddr;
+    X.disp = (uint8_t *)X.shminfo.shmaddr;
+    memset(X.disp, 0, size);                    /* black borders */
+    return 1;
+fail:
+    X.img->data = NULL;
+    XDestroyImage(X.img);
+    X.img = NULL;
+    return 0;
+}
+#endif
+
 /* (Re)allocate the window-sized picture and work out the scaling. */
 static void x_resize(void)
 {
     int i;
 
     if (X.img) {
+#ifdef WITH_XSHM
+        if (X.shm) {
+            /* the server may still be reading the old picture */
+            if (X.pending)
+                XSync(X.dpy, False);
+            X.pending = 0;
+            shm_free();
+        }
+#endif
         X.img->data = NULL;         /* X.disp is ours */
         XDestroyImage(X.img);
         X.img = NULL;
     }
-    X.disp = xrealloc(X.disp, (size_t)X.ww * X.wh * X.pb);
-    memset(X.disp, 0, (size_t)X.ww * X.wh * X.pb);   /* black borders */
-    X.img = XCreateImage(X.dpy, X.vis, (unsigned)X.depth, ZPixmap, 0,
-                         (char *)X.disp, (unsigned)X.ww, (unsigned)X.wh,
-                         X.pb == 4 ? 32 : 16, X.ww * X.pb);
+    if (X.strip_y >= 0 && X.pending) {
+        X.strip_y = -1;             /* half sent: send the new size again */
+        X.pending = 0;
+    }
+#ifdef WITH_XSHM
+    if (X.shm && !shm_create()) {
+        fprintf(stderr, "xvidplay: MIT-SHM not usable, using XPutImage\n");
+        X.shm = 0;
+    }
+    if (!X.shm)
+#endif
+    {
+        X.disp = xrealloc(X.disp, (size_t)X.ww * X.wh * X.pb);
+        memset(X.disp, 0, (size_t)X.ww * X.wh * X.pb);   /* black borders */
+        X.img = XCreateImage(X.dpy, X.vis, (unsigned)X.depth, ZPixmap, 0,
+                             (char *)X.disp, (unsigned)X.ww, (unsigned)X.wh,
+                             X.pb == 4 ? 32 : 16, X.ww * X.pb);
+    }
     if (!X.img) {
         fprintf(stderr, "xvidplay: XCreateImage failed\n");
         exit(1);
@@ -649,13 +769,80 @@ static void x_render(void)
     }
 }
 
-static void x_put(void)
+/* The X connection can take more data without blocking. */
+static int x_writable(void)
 {
-    XPutImage(X.dpy, X.win, X.gc, X.img, 0, 0, 0, 0,
-              (unsigned)X.ww, (unsigned)X.wh);
-    /* Wait for the server: a slow server then costs us late (dropped)
-     * frames instead of an ever longer queue of old ones. */
-    XSync(X.dpy, False);
+    struct pollfd pf;
+    pf.fd = ConnectionNumber(X.dpy);
+    pf.events = POLLOUT;
+    pf.revents = 0;
+    return poll(&pf, 1, 0) > 0 && (pf.revents & POLLOUT);
+}
+
+/* XPutImage: send the picture in strips of about 32 KB, each only when the
+ * connection has room for it, so a server that stops reading (a frozen
+ * server during a window move) never blocks us. The marker follows the
+ * last strip. */
+static void x_pump(void)
+{
+    int rows = 32768 / (X.ww * X.pb);
+
+    if (rows < 1)
+        rows = 1;
+    while (X.strip_y >= 0 && x_writable()) {
+        int n = X.wh - X.strip_y < rows ? X.wh - X.strip_y : rows;
+        XPutImage(X.dpy, X.win, X.gc, X.img, 0, X.strip_y, 0, X.strip_y,
+                  (unsigned)X.ww, (unsigned)n);
+        X.strip_y += n;
+        if (X.strip_y >= X.wh) {
+            XChangeProperty(X.dpy, X.win, X.fence, XA_INTEGER, 8,
+                            PropModeReplace, (const unsigned char *)"", 0);
+            X.strip_y = -1;
+        }
+        XFlush(X.dpy);
+    }
+}
+
+/* Send the window picture, followed by the marker. Never waits. */
+static void x_send(void)
+{
+    if (X.dirty) {
+        x_render();
+        X.dirty = 0;
+    }
+    X.pending = 1;
+    X.pending_since = now_s();
+    X.want_put = 0;
+#ifdef WITH_XSHM
+    if (X.shm) {
+        /* a few bytes: the server reads the picture from shared memory */
+        XShmPutImage(X.dpy, X.win, X.gc, X.img, 0, 0, 0, 0,
+                     (unsigned)X.ww, (unsigned)X.wh, True);
+        XFlush(X.dpy);
+        return;
+    }
+#endif
+    X.strip_y = 0;
+    x_pump();
+}
+
+/* Show the window picture: now, or when the server is ready for it.
+ * new_pic: X.dec holds a new decoded picture. */
+static void x_show(int new_pic)
+{
+    if (new_pic)
+        X.dirty = 1;
+    X.want_put = 1;
+    if (!X.pending)
+        x_send();
+}
+
+/* The server has dealt with the last picture. */
+static void x_done(void)
+{
+    X.pending = 0;
+    if (X.want_put || X.dirty)
+        x_send();
 }
 
 /* ======================================================================
@@ -892,6 +1079,7 @@ static struct {
     double   open_time;
     double   start_pts;
     int      started;               /* the device has begun to play */
+    int      target;                /* frames to keep queued */
 
     mp3dec_t mp3;
     uint8_t *in;                    /* compressed input */
@@ -1009,7 +1197,7 @@ static void audio_fill(void)
 
     if (!A.open)
         return;
-    target = A.rate * AUDIO_TARGET_MS / 1000 + audio_fragment_frames();
+    target = A.target;
 
     for (;;) {
         int n;
@@ -1041,8 +1229,14 @@ static void audio_fill(void)
         A.pcm_pos += n;
         A.wr += n;
         A.dev_written += n;
-        if (now_s() - t0 > 0.004)
-            return;                 /* the device was full: let video run */
+        if (now_s() - t0 > 0.004) {
+            /* The device holds less than we aimed for: aim lower, so that
+             * writing never waits for it again. */
+            int full = audio_queued() - 1024 - audio_fragment_frames();
+            if (full < A.target)
+                A.target = full > 2048 ? full : 2048;
+            return;
+        }
     }
 }
 
@@ -1093,6 +1287,7 @@ static void audio_restart(double t, int open)
     A.dev_written = 0;
     A.start_pts = t;
     A.started = 0;
+    A.target = A.rate * AUDIO_TARGET_MS / 1000 + audio_fragment_frames();
 }
 
 static int audio_init_stream(void)
@@ -1278,8 +1473,7 @@ static void present(void)
     else
         fprintf(stderr, "TRACE pts=%.4f clock=%.4f\n", V.pts, clock_now());
 #endif
-    x_render();
-    x_put();
+    x_show(1);
     X.have_pic = 1;
     V.last_shown = now_s();
 }
@@ -1330,7 +1524,15 @@ static void handle_events(void)
             default: break;
             }
             break;
+        case PropertyNotify:
+            if (ev.xproperty.atom == X.fence)
+                x_done();
+            break;
         default:
+#ifdef WITH_XSHM
+            if (X.shm && ev.type == X.shm_event)
+                x_done();
+#endif
             break;
         }
     }
@@ -1338,32 +1540,39 @@ static void handle_events(void)
     if (resized) {
         x_resize();
         if (X.have_pic)
-            x_render();
+            X.dirty = 1;
         P.need_put = 1;
     }
     if (P.need_put) {
         P.need_put = 0;
-        x_put();
+        x_show(0);
     }
+    x_pump();
+    /* never get stuck if a marker went missing */
+    if (X.pending && X.strip_y < 0 && now_s() - X.pending_since > 2.0)
+        x_done();
 }
 
 /* Sleep until an X event arrives or timeout seconds pass (<0: forever). */
 static void wait_events(double timeout)
 {
     int fd = ConnectionNumber(X.dpy);
-    fd_set rf;
+    fd_set rf, wf;
     struct timeval tv;
 
     XFlush(X.dpy);
     if (XPending(X.dpy))
         return;
     FD_ZERO(&rf);
+    FD_ZERO(&wf);
     FD_SET(fd, &rf);
+    if (X.strip_y >= 0)             /* a picture waits for room to be sent */
+        FD_SET(fd, &wf);
     if (timeout >= 0) {
         tv.tv_sec = (long)timeout;
         tv.tv_usec = (long)((timeout - (double)tv.tv_sec) * 1e6);
     }
-    select(fd + 1, &rf, NULL, NULL, timeout >= 0 ? &tv : NULL);
+    select(fd + 1, &rf, &wf, NULL, timeout >= 0 ? &tv : NULL);
 }
 
 static void usage(void)

@@ -1,6 +1,8 @@
 /*
  * xkey - send a key press, a click or a resize to the xvidplay window.
- *   xkey key space | xkey click X | xkey resize W H
+ *   xkey key space | xkey click X | xkey resize W H | xkey grab MS [TIMES]
+ * grab: freeze the X server for MS milliseconds (TIMES times, 50 ms apart),
+ * as some window managers do while a window is dragged.
  * Build: cc -o xkey test/xkey.c -lX11
  */
 #include <stdio.h>
@@ -8,6 +10,7 @@
 #include <string.h>
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
+#include <unistd.h>
 
 static Window find(Display *d, Window w)
 {
@@ -38,6 +41,19 @@ int main(int argc, char **argv)
 
     if (!d || argc < 3)
         return 2;
+    if (!strcmp(argv[1], "grab")) {
+        int i, n = argc > 3 ? atoi(argv[3]) : 1;
+        for (i = 0; i < n; i++) {
+            XGrabServer(d);
+            XSync(d, False);
+            usleep((useconds_t)atoi(argv[2]) * 1000);
+            XUngrabServer(d);
+            XSync(d, False);
+            usleep(50000);
+        }
+        XCloseDisplay(d);
+        return 0;
+    }
     w = find(d, DefaultRootWindow(d));
     if (!w) {
         fprintf(stderr, "xkey: no xvidplay window\n");

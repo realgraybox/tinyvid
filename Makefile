@@ -6,8 +6,11 @@
 #   make CC=i386-linux-uclibc-gcc
 #   make MJPEG=1              also play Motion-JPEG AVIs (stb_image, ~+30 KB)
 #   make MP2=1                also play MPEG-1/2 Layer I/II audio
+#   make XSHM=1               MIT-SHM pictures (needs libXext): pictures cost
+#                             the X connection almost nothing
 #   make AUDIO="oss"          audio backends: any of pulse oss tinyalsa
 #   make DEBUG=1              debug output, no stripping
+#   make sizes                what each part adds to the program
 #
 # Xvid is compiled from ./xvidcore (unpacked upstream 1.3.7, unmodified) with
 # the same compiler and flags; no ./configure run is needed.
@@ -22,6 +25,7 @@ O        = build
 
 MJPEG   ?= 0
 MP2     ?= 0
+XSHM    ?= 0
 DEBUG   ?= 0
 AUDIO   ?= pulse oss tinyalsa
 
@@ -50,30 +54,43 @@ else
     STRIP_LD = -s
 endif
 
+# OPT and SECTIONS are always used; CFLAGS (yours) comes after them, so
+# "make CFLAGS=-DFOO" adds to the build instead of replacing -Os and the
+# sections that --gc-sections needs to drop unused code.
 SECTIONS = -ffunction-sections -fdata-sections
-CFLAGS  ?= $(OPT)
-CFLAGS  += $(SECTIONS)
+BASE     = $(OPT) $(SECTIONS)
 WARN     = -Wall -Wextra -Wno-unused-parameter
 
 CPPFLAGS += -I./xvidcore/src -I./audio
 CPPFLAGS += $(foreach b,$(AUDIO),-DAUDIO_HAVE_$(shell echo $(b) | tr a-z A-Z))
-CPPFLAGS += -DAUDIO_PULSE_APP_NAME='"xvidplay"' -DAUDIO_PULSE_LATENCY_MS=400 -DAUDIO_PULSE_PERIOD_MS=25
+# About 500 ms of sound is kept queued (AUDIO_TARGET_MS in xvidplay.c) so a
+# busy desktop can't starve it; the device buffers must hold more than that:
+# Pulse 750 ms, OSS 32 fragments of 4 KB (680 ms at 48 kHz stereo).
+CPPFLAGS += -DAUDIO_PULSE_APP_NAME='"xvidplay"' -DAUDIO_PULSE_LATENCY_MS=750 -DAUDIO_PULSE_PERIOD_MS=25
+CPPFLAGS += -DAUDIO_OSS_FRAGMENT=0x0020000C
 ifeq ($(MJPEG),1)
     CPPFLAGS += -DWITH_MJPEG
 endif
 ifeq ($(MP2),1)
     CPPFLAGS += -DWITH_MP2
 endif
+ifeq ($(XSHM),1)
+    CPPFLAGS += -DWITH_XSHM
+    X11_EXT = -lXext
+endif
 
-LDFLAGS += -Wl,--gc-sections $(STRIP_LD)
+LDBASE = -Wl,--gc-sections $(STRIP_LD)
+ifneq ($(MAP),)
+    LDBASE += -Wl,-Map,$(MAP)      # make MAP=xvidplay.map; see tools/mapsize.awk
+endif
 ifeq ($(STATIC),1)
-    LDFLAGS += -static
+    LDBASE += -static
     # static libX11 may need its xcb dependencies; pkg-config knows them
     X11_LIBS ?= $(shell pkg-config --static --libs x11 2>/dev/null || echo -lX11)
 else
     X11_LIBS ?= -lX11
 endif
-LDLIBS += $(X11_LIBS) -lm -lrt
+LDLIBS += $(X11_EXT) $(X11_LIBS) -lm
 
 # ---------------------------------------------------------------- sources
 include xvidcore/build/generic/sources.inc
@@ -87,24 +104,24 @@ endif
 APP_OBJS = $(O)/xvidplay.o $(patsubst audio/%.c,$(O)/audio/%.o,$(AUDIO_SRCS))
 
 # ---------------------------------------------------------------- rules
-.PHONY: all clean install uninstall size
+.PHONY: all clean install uninstall size sizes
 
 all: $(TARGET)
 
 $(TARGET): $(APP_OBJS) $(XVID_LIB)
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(APP_OBJS) $(XVID_LIB) $(LDLIBS)
+	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $(APP_OBJS) $(XVID_LIB) $(LDLIBS)
 
 $(O)/xvidplay.o: xvidplay.c minimp3.h stb_image.h audio/audio.h Makefile | $(O)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
 $(O)/audio/%.o: audio/%.c audio/audio.h Makefile
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) $(CFLAGS) -Wno-deprecated-declarations -c -o $@ $<
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) -Wno-deprecated-declarations -c -o $@ $<
 
 # Xvid's own code is compiled with its own (gnu89) defaults and no extra warnings.
 $(O)/xvid/%.o: xvidcore/src/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) $(XVID_ARCH) -I./xvidcore/src -c -o $@ $<
+	$(CC) $(BASE) $(CFLAGS) $(XVID_ARCH) -I./xvidcore/src -c -o $@ $<
 
 $(XVID_LIB): $(XVID_OBJS)
 	rm -f $@
@@ -112,6 +129,12 @@ $(XVID_LIB): $(XVID_OBJS)
 
 $(O):
 	mkdir -p $@
+
+sizes:
+	rm -f $(TARGET)
+	$(MAKE) MAP=$(O)/$(TARGET).map $(TARGET)
+	awk -f tools/mapsize.awk $(O)/$(TARGET).map
+	@ls -l $(TARGET)
 
 size: $(TARGET)
 	@size $(TARGET) 2>/dev/null || true
@@ -129,5 +152,5 @@ uninstall:
 
 # Test build: simulated sound device + trace output (see test/run.sh).
 xvidplay-sim: xvidplay.c test/audio_sim.c $(XVID_LIB)
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARN) -std=c99 -DXVIDPLAY_TRACE -o $@ \
-		xvidplay.c test/audio_sim.c $(XVID_LIB) $(LDFLAGS) $(LDLIBS)
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DXVIDPLAY_TRACE -o $@ \
+		xvidplay.c test/audio_sim.c $(XVID_LIB) $(LDBASE) $(LDFLAGS) $(LDLIBS)

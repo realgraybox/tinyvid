@@ -26,6 +26,8 @@ trap 'kill $XVFB' EXIT
 export DISPLAY=:77
 sleep 1
 
+export SIM_BUF=800   # like the Pulse buffer of the real build
+
 play() {  # play <seconds> <file> [env...] -- [player options]
     t=$1; f=$2; shift 2
     echo "== $f $*"
@@ -47,3 +49,9 @@ test/xkey key Right; sleep 1.5; test/xkey key m; sleep 1; test/xkey click 180; s
 test/xkey key Left; sleep 1; for i in 1 2 3 4 5 6 7 8 9 10; do test/xkey resize 300 200; test/xkey resize 1000 600; done
 sleep 1; test/xkey key q; wait $PLAYER
 python3 test/analyse.py test/trace.txt; grep SIM test/trace.txt | sort | uniq -c
+
+echo "== X server frozen 10 x 1 s (window manager grabs during moves)"
+SIM_BUF=800 ./xvidplay-sim -s 5 $C/xvid_mp3.avi 2>test/trace.txt &
+PLAYER=$!
+sleep 2; test/xkey grab 1000 10; sleep 1; test/xkey key q; wait $PLAYER
+python3 test/analyse.py test/trace.txt | grep -v 'seg 0'; grep SIM test/trace.txt
