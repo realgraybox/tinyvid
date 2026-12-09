@@ -16,6 +16,7 @@
  * Mouse: click to jump to that point (x position = time), double click for
  * fullscreen, wheel -/+10 s.
  */
+#define _XOPEN_SOURCE 500           /* sys/ipc.h (MIT-SHM) on old uclibc */
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
@@ -1263,6 +1264,10 @@ static void osd_help(void)
 
     osd_pick_font(X.wh / (n + 4));
     lh = O.font->height * O.scale;
+    /* The help covers the black borders too: clear the whole window when
+     * it goes away, not only the video (see osd_erase()). */
+    O.y0 = 0;
+    O.y1 = X.wh;
     for (i = 0; i < n; i++)
         if (text_width(help_lines[i]) > w)
             w = text_width(help_lines[i]);

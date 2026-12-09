@@ -1259,6 +1259,10 @@ static int audio_write_pulse(const int16_t *pcm, int frames) {
     return 0;
 }
 
+#ifndef CLOCK_MONOTONIC         /* old uclibc */
+#define CLOCK_MONOTONIC CLOCK_REALTIME
+#endif
+
 static double pulse_now_ms(void) {
     struct timespec ts;
 

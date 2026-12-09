@@ -1,3 +1,6 @@
 Copied from https://github.com/realgraybox/audio
 commit f4783675ac3a0f3730c4270acf81f99b71a6d6d0
-(audio.c, audio.h, pcm.c, pcm.h, asoundlib.h, asound.h; unmodified)
+(audio.c, audio.h, pcm.c, pcm.h, asoundlib.h, asound.h)
+
+Local change in audio.c: CLOCK_MONOTONIC falls back to CLOCK_REALTIME
+where the C library lacks it (old uclibc). Worth taking upstream.
