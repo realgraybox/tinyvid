@@ -14,7 +14,7 @@
 #   make DEBUG=1              debug output, no stripping
 #   make sizes                what each part adds to the program
 #
-# Xvid is compiled from ./xvidcore (unpacked upstream 1.3.7, unmodified) with
+# Xvid is compiled from third_party/xvidcore (unpacked upstream 1.3.7, unmodified) with
 # the same compiler and flags; no ./configure run is needed.
 
 CC      ?= gcc
@@ -64,7 +64,7 @@ SECTIONS = -ffunction-sections -fdata-sections
 BASE     = $(OPT) $(SECTIONS)
 WARN     = -Wall -Wextra -Wno-unused-parameter
 
-CPPFLAGS += -I./xvidcore/src -I./audio -I./xbmfont
+CPPFLAGS += -I./third_party/xvidcore/src -I./audio -I./third_party/xbmfont -I./third_party
 CPPFLAGS += $(foreach b,$(AUDIO),-DAUDIO_HAVE_$(shell echo $(b) | tr a-z A-Z))
 # About 500 ms of sound is kept queued (AUDIO_TARGET_MS in aviplay.c) so a
 # busy desktop can't starve it; the device buffers must hold more than that:
@@ -99,7 +99,7 @@ endif
 LDLIBS += $(X11_EXT) $(X11_LIBS) -lm
 
 # ---------------------------------------------------------------- sources
-include xvidcore/build/generic/sources.inc
+include third_party/xvidcore/build/generic/sources.inc
 XVID_OBJS = $(patsubst %.c,$(O)/xvid/%.o,$(SRC_GENERIC))
 XVID_LIB  = $(O)/libxvidcore.a
 
@@ -117,7 +117,7 @@ all: $(TARGET)
 $(TARGET): $(APP_OBJS) $(XVID_LIB)
 	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $(APP_OBJS) $(XVID_LIB) $(LDLIBS)
 
-$(O)/aviplay.o: aviplay.c minimp3.h stb_image.h audio/audio.h xbmfont/xbmfont.h Makefile | $(O)
+$(O)/aviplay.o: aviplay.c third_party/minimp3.h third_party/stb_image.h audio/audio.h third_party/xbmfont/xbmfont.h Makefile | $(O)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
 $(O)/audio/%.o: audio/%.c audio/audio.h Makefile
@@ -125,9 +125,9 @@ $(O)/audio/%.o: audio/%.c audio/audio.h Makefile
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) -Wno-deprecated-declarations -c -o $@ $<
 
 # Xvid's own code is compiled with its own (gnu89) defaults and no extra warnings.
-$(O)/xvid/%.o: xvidcore/src/%.c
+$(O)/xvid/%.o: third_party/xvidcore/src/%.c
 	@mkdir -p $(dir $@)
-	$(CC) $(BASE) $(CFLAGS) $(XVID_ARCH) -I./xvidcore/src -c -o $@ $<
+	$(CC) $(BASE) $(CFLAGS) $(XVID_ARCH) -I./third_party/xvidcore/src -c -o $@ $<
 
 $(XVID_LIB): $(XVID_OBJS)
 	rm -f $@
@@ -156,7 +156,7 @@ install: $(TARGET)
 uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/$(TARGET)
 
-# Test build: simulated sound device + trace output (see test/run.sh).
-aviplay-sim: aviplay.c test/audio_sim.c $(XVID_LIB)
+# Test build: simulated sound device + trace output (see tests/run.sh).
+aviplay-sim: aviplay.c tests/audio_sim.c $(XVID_LIB)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DAVIPLAY_TRACE -o $@ \
-		aviplay.c test/audio_sim.c $(XVID_LIB) $(LDBASE) $(LDFLAGS) $(LDLIBS)
+		aviplay.c tests/audio_sim.c $(XVID_LIB) $(LDBASE) $(LDFLAGS) $(LDLIBS)

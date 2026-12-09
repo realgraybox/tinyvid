@@ -2,7 +2,7 @@
  * fakewm - just enough of a window manager to test EWMH fullscreen:
  * announces _NET_WM_STATE_FULLSCREEN, maps windows, and answers
  * _NET_WM_STATE requests by resizing the window and setting the property.
- * Build: cc -o fakewm test/fakewm.c -lX11
+ * Build: cc -o fakewm tests/fakewm.c -lX11
  */
 #include <stdio.h>
 #include <string.h>
