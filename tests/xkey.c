@@ -9,7 +9,7 @@
  *   in one batch: the order a window manager can produce
  * grab: freeze the X server for MS milliseconds (TIMES times, 50 ms apart),
  * as some window managers do while a window is dragged.
- * Build: cc -o xkey test/xkey.c -lX11
+ * Build: cc -o xkey tests/xkey.c -lX11
  */
 #include <stdio.h>
 #include <stdlib.h>

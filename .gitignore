@@ -1,10 +1,10 @@
 /build/
 /aviplay
 /aviplay-sim
-/test/clips/
+/tests/clips/
 *.o
-test/xkey
-test/trace.txt
-test/fakewm
-test/wm.txt
+tests/xkey
+tests/trace.txt
+tests/fakewm
+tests/wm.txt
 /build-asan/

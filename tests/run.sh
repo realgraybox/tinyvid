@@ -1,12 +1,12 @@
 #!/bin/sh
 # A/V sync and control tests without a sound card or a screen.
 # Needs: Xvfb, ffmpeg (with libxvid and libmp3lame), python3.
-# Run from the top directory: sh test/run.sh
+# Run from the top directory: sh tests/run.sh
 set -e
 make -s aviplay-sim
-cc -o test/xkey test/xkey.c -lX11
-cc -o test/fakewm test/fakewm.c -lX11
-C=test/clips
+cc -o tests/xkey tests/xkey.c -lX11
+cc -o tests/fakewm tests/fakewm.c -lX11
+C=tests/clips
 mkdir -p $C
 [ -f $C/xvid_mp3.avi ] || ffmpeg -v error -y -f lavfi -i "testsrc2=size=720x304:rate=30000/1001" \
     -f lavfi -i "sine=frequency=1000:sample_rate=48000:beep_factor=4" -t 60 \
@@ -32,8 +32,8 @@ export SIM_BUF=800   # like the Pulse buffer of the real build
 play() {  # play <seconds> <file> [env...] -- [player options]
     t=$1; f=$2; shift 2
     echo "== $f $*"
-    timeout $t env "$@" ./aviplay-sim $OPTS $C/$f 2>test/trace.txt || true
-    python3 test/analyse.py test/trace.txt | grep -v 'seg 0 frames 0'
+    timeout $t env "$@" ./aviplay-sim $OPTS $C/$f 2>tests/trace.txt || true
+    python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0 frames 0'
 }
 OPTS=      play 25 dx50_pcm.avi
 OPTS=      play 25 divx_vbr.avi
@@ -45,39 +45,39 @@ OPTS="-s 5" play 12 xvid_mp3.avi SIM_MODE=oss SIM_FRAG=6144 SIM_WHOLE=1 SIM_BUF=
 OPTS="-s 5" play 12 xvid_mp3.avi SIM_DRIFT=0.01
 
 echo "== controls: pause, jumps, mute, click, resize, quit"
-./aviplay-sim -s 20 $C/xvid_mp3.avi 2>test/trace.txt &
+./aviplay-sim -s 20 $C/xvid_mp3.avi 2>tests/trace.txt &
 PLAYER=$!
-sleep 2; test/xkey key space; sleep 1; test/xkey key space; sleep 1.5
-test/xkey key Right; sleep 1.5; test/xkey key m; sleep 1; test/xkey click 180; sleep 1.5
-test/xkey key Left; sleep 1; for i in 1 2 3 4 5 6 7 8 9 10; do test/xkey resize 300 200; test/xkey resize 1000 600; done
-sleep 1; test/xkey key q; wait $PLAYER
-python3 test/analyse.py test/trace.txt; grep SIM test/trace.txt | sort | uniq -c
+sleep 2; tests/xkey key space; sleep 1; tests/xkey key space; sleep 1.5
+tests/xkey key Right; sleep 1.5; tests/xkey key m; sleep 1; tests/xkey click 180; sleep 1.5
+tests/xkey key Left; sleep 1; for i in 1 2 3 4 5 6 7 8 9 10; do tests/xkey resize 300 200; tests/xkey resize 1000 600; done
+sleep 1; tests/xkey key q; wait $PLAYER
+python3 tests/analyse.py tests/trace.txt; grep SIM tests/trace.txt | sort | uniq -c
 
 echo "== X server frozen 10 x 1 s (window manager grabs during moves)"
-SIM_BUF=800 ./aviplay-sim -s 5 $C/xvid_mp3.avi 2>test/trace.txt &
+SIM_BUF=800 ./aviplay-sim -s 5 $C/xvid_mp3.avi 2>tests/trace.txt &
 PLAYER=$!
-sleep 2; test/xkey grab 1000 10; sleep 1; test/xkey key q; wait $PLAYER
-python3 test/analyse.py test/trace.txt | grep -v 'seg 0'; grep SIM test/trace.txt
+sleep 2; tests/xkey grab 1000 10; sleep 1; tests/xkey key q; wait $PLAYER
+python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'; grep SIM tests/trace.txt
 
 echo "== OSD, help, aspect, frame step, volume, several files (no window manager)"
-./aviplay-sim -v 50 -s 20 $C/xvid_mp3.avi $C/dx50_pcm.avi 2>test/trace.txt &
+./aviplay-sim -v 50 -s 20 $C/xvid_mp3.avi $C/dx50_pcm.avi 2>tests/trace.txt &
 PLAYER=$!
-sleep 1; test/xkey key space; test/xkey key period; test/xkey key period
-test/xkey key h; sleep 0.3; test/xkey key h; test/xkey key a; test/xkey key o
-test/xkey key minus; test/xkey key space; sleep 1; test/xkey key n; sleep 1
-test/xkey key q; wait $PLAYER
-grep -v TRACE test/trace.txt
+sleep 1; tests/xkey key space; tests/xkey key period; tests/xkey key period
+tests/xkey key h; sleep 0.3; tests/xkey key h; tests/xkey key a; tests/xkey key o
+tests/xkey key minus; tests/xkey key space; sleep 1; tests/xkey key n; sleep 1
+tests/xkey key q; wait $PLAYER
+grep -v TRACE tests/trace.txt
 
-echo "== EWMH fullscreen with test/fakewm"
-test/fakewm > test/wm.txt &
+echo "== EWMH fullscreen with tests/fakewm"
+tests/fakewm > tests/wm.txt &
 WM=$!
 sleep 0.5
 ./aviplay-sim -s 5 $C/xvid_mp3.avi 2>/dev/null &
 PLAYER=$!
-sleep 1; echo "window $(test/xkey geom)"; test/xkey key f; sleep 0.5
-echo "fullscreen $(test/xkey geom)"; test/xkey key Escape; sleep 0.5
-echo "back $(test/xkey geom)"; test/xkey key q; wait $PLAYER
-kill $WM; cat test/wm.txt
+sleep 1; echo "window $(tests/xkey geom)"; tests/xkey key f; sleep 0.5
+echo "fullscreen $(tests/xkey geom)"; tests/xkey key Escape; sleep 0.5
+echo "back $(tests/xkey geom)"; tests/xkey key q; wait $PLAYER
+kill $WM; cat tests/wm.txt
 
 echo "== resizing with help / messages on screen, under AddressSanitizer"
 if [ -f $C/r404.avi ] || ffmpeg -v error -y -f lavfi -i "testsrc2=size=404x304:rate=25" \
@@ -87,23 +87,23 @@ if [ -f $C/r404.avi ] || ffmpeg -v error -y -f lavfi -i "testsrc2=size=404x304:r
         rm -f aviplay-sim
         make -s O=build-asan aviplay-sim XSHM=$shm CFLAGS="-fsanitize=address -fno-omit-frame-pointer -g" \
             LDFLAGS="-fsanitize=address"
-        ./aviplay-sim -s 5 $C/r404.avi 2>test/trace.txt &
+        ./aviplay-sim -s 5 $C/r404.avi 2>tests/trace.txt &
         PLAYER=$!
         sleep 1.5
         for k in h minus o space; do
-            test/xkey key $k
+            tests/xkey key $k
             for i in 1 2 3; do
-                test/xkey resize 1000 700; sleep 0.15; test/xkey resize 200 120; sleep 0.15
+                tests/xkey resize 1000 700; sleep 0.15; tests/xkey resize 200 120; sleep 0.15
             done
         done
         # a resize arriving in one batch with a "picture done" marker
         for i in 1 2 3 4 5 6; do
-            test/xkey racesize $((500 + i * 60)) $((350 + i * 40)); test/xkey racesize 300 200
+            tests/xkey racesize $((500 + i * 60)) $((350 + i * 40)); tests/xkey racesize 300 200
         done
-        test/xkey key q; wait $PLAYER
-        echo "XSHM=$shm: AddressSanitizer errors: $(grep -c 'ERROR: AddressSanitizer' test/trace.txt)," \
-             "X errors: $(grep -c 'X error' test/trace.txt)," \
-             "MIT-SHM dropped: $(grep -c 'MIT-SHM not usable' test/trace.txt)"
+        tests/xkey key q; wait $PLAYER
+        echo "XSHM=$shm: AddressSanitizer errors: $(grep -c 'ERROR: AddressSanitizer' tests/trace.txt)," \
+             "X errors: $(grep -c 'X error' tests/trace.txt)," \
+             "MIT-SHM dropped: $(grep -c 'MIT-SHM not usable' tests/trace.txt)"
     done
     rm -rf aviplay-sim build-asan   # next run: normal build again
 fi

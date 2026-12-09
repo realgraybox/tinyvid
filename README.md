@@ -1,7 +1,44 @@
-# aviplay
+# tinyvid
 
-A small AVI player for X11, built on xvidcore. One C file, single threaded,
-no FFmpeg. Plays the kind of AVI files that used to be everywhere:
+Small video players for X11 on Linux: the video counterpart to
+[tinyplay](https://github.com/realgraybox/tinyplay). Each player is one C
+file and plays one family of formats well, with no FFmpeg and no libraries
+beyond Xlib. Sound goes through [audio](https://github.com/realgraybox/audio)
+(PulseAudio/PipeWire, OSS or TinyALSA), and the sound card is the clock, so
+picture and sound stay together. They build with gcc 3.4 and uClibc as small
+static binaries as well as with a current glibc.
+
+    aviplay     AVI: Xvid, DivX 4/5 (MPEG-4 ASP), Motion-JPEG;
+                MP3, MP2, PCM sound
+    mpegplay    (next) MPEG program streams: .mpg, .vob, VCD .dat with
+                MPEG-1 or MPEG-2 video; MP2, AC3 and LPCM sound
+
+All players share the same window and keys: fullscreen, pause, frame step,
+jumps by key or click, volume, mute, on-screen time and help (`h`), several
+files in a row.
+
+## Roadmap
+
+| Player | Plays | Decoders | State |
+|---|---|---|---|
+| aviplay | AVI with MPEG-4 ASP or MJPEG video | xvidcore, minimp3, stb_image | done |
+| mpegplay | MPEG-1/2 program streams (.mpg, .vob, .dat) | libmpeg2, minimp3, liba52 | next |
+| ogvplay | Ogg Theora + Vorbis (.ogv) | libtheora, stb_vorbis | maybe later |
+
+Next steps: the window, on-screen text, keys and clock move from aviplay.c
+into a shared `video/` part when mpegplay is added; then `tinyvid.sh`
+(plays a file with the right player) and, as in tinyplay, an optional
+single binary with all players.
+
+Not planned: MPEG-TS (.ts), H.264/AAC (.mp4, .mkv), DivX 3 (MS-MPEG4).
+ffmpeg converts such files to AVI or MPEG that these players play, e.g.
+
+    ffmpeg -i in.ogv -c:v libxvid -q:v 3 -vtag XVID -c:a libmp3lame -b:a 192k out.avi
+
+## aviplay
+
+A small AVI player built on xvidcore. Plays the kind of AVI files that used
+to be everywhere:
 
 | | |
 |---|---|
@@ -9,14 +46,13 @@ no FFmpeg. Plays the kind of AVI files that used to be everywhere:
 | | Motion-JPEG with `make MJPEG=1` |
 | audio | MP3 (CBR and VBR), uncompressed PCM 8/16 bit mono/stereo |
 | | MPEG-1/2 Layer I/II with `make MP2=1` |
-| sound | PulseAudio/PipeWire, OSS, TinyALSA (through [audio](https://github.com/realgraybox/audio)) |
 | display | 24/32-bit TrueColor, 16-bit (RGB565/555) |
 
 Not supported: DivX 3 / MS-MPEG4 (`DIV3`, `MP43`, ...), which is a different
 codec from MPEG-4 ASP and refused with a message, and OpenDML files beyond
 their first 1 GB part.
 
-## Building
+### Building
 
     make                    # native build
     make STATIC=1           # static build
@@ -33,7 +69,7 @@ replace `-Os`, the `-ffunction-sections`/`--gc-sections` that drop unused
 code, or `-static`.
 
 Needs only a C compiler (gcc 3.4 or newer) and Xlib. The Xvid decoder is
-compiled from `xvidcore/` (unmodified upstream 1.3.7) by this Makefile with the
+compiled from `third_party/xvidcore/` (unmodified upstream 1.3.7) by this Makefile with the
 same compiler and flags; its `configure` script is not used. Plain C, no
 assembly, so the same tree builds for 32- and 64-bit. Unused code (the Xvid
 encoder, unused audio paths) is dropped by `--gc-sections`.
@@ -43,7 +79,7 @@ Sizes (x86-64, gcc 13, `-Os`, stripped): 306 KB dynamic, 290 KB with
 `make MAP=file.map` and `awk -f tools/mapsize.awk file.map`) shows where the
 bytes of your own build come from.
 
-## Using
+### Using
 
     aviplay [-f] [-m] [-n] [-s seconds] [-v volume] file.avi ...
 
@@ -87,7 +123,7 @@ plays (not while it is paused). The window has its own icon and is named
 `aviplay` / `Aviplay` (WM_CLASS) for window rules; the title is the file
 name.
 
-## How it works
+### How it works
 
 - **Index.** Audio and video are read through the AVI index (`idx1`), each at
   its own pace. Without an index, the `movi` list is scanned when the file is
@@ -126,7 +162,7 @@ name.
   decoding anything. A burst of resize/expose events costs one repaint.
 - **On-screen text** is drawn into the picture before it is sent, with the
   built-in fonts of [xbmfont](https://github.com/realgraybox/xbmfont) (in
-  `xbmfont/`): no server fonts, no flicker, same look everywhere, and the
+  `third_party/xbmfont/`): no server fonts, no flicker, same look everywhere, and the
   size follows the window. Decoding writes into a second buffer, so redrawing
   the text while paused never shows a frame decoded ahead of its time.
 - **Fullscreen** uses the window manager's EWMH fullscreen state where it has
@@ -136,12 +172,31 @@ name.
   from then on, so there is no break, and it is heard once the queued sound
   ahead of it has played (about half a second). Mute is instant.
 
-## Tests
+### Tests
 
-`sh test/run.sh` makes test clips with ffmpeg, runs the player on Xvfb with a
-simulated sound card (`test/audio_sim.c`, which can mimic coarse OSS
+`sh tests/run.sh` makes test clips with ffmpeg, runs the player on Xvfb with a
+simulated sound card (`tests/audio_sim.c`, which can mimic coarse OSS
 reporting, an unknown queue depth and a fast or slow card clock), sends key
 presses and clicks, freezes the X server the way some window managers do
 during moves, and prints how far apart picture and sound were and how often
-the sound ran dry. `test/fakewm.c` is just enough of a window manager to test
+the sound ran dry. `tests/fakewm.c` is just enough of a window manager to test
 EWMH fullscreen.
+
+## Layout
+
+    aviplay.c Makefile
+    audio/        copy of realgraybox/audio (see audio/SOURCE), zlib
+    third_party/  xvidcore/: Xvid 1.3.7, unpacked and unmodified, GPL-2.0+
+                  minimp3.h from lieff/minimp3, CC0 (public domain)
+                  stb_image.h v2.08 from nothings/stb, public domain
+                  xbmfont/: realgraybox/xbmfont with the 6x13 and 10x20
+                  fonts (see third_party/xbmfont/README.md), zlib; the
+                  fonts are the X11 misc-fixed fonts, public domain
+    tests/        test scripts (sh tests/run.sh)
+    tools/        mapsize.awk: size per library from a link map
+
+## License
+
+aviplay is built with Xvid, which is under the GNU GPL version 2 or later,
+so an aviplay binary is distributed under the GPL. audio/ and xbmfont are
+under the zlib license, minimp3 and stb_image are public domain.
