@@ -12,10 +12,14 @@ static binaries as well as with a current glibc.
                 MP3, MP2, PCM sound
     mpegplay    MPEG program streams: .mpg, .vob, VCD .dat with MPEG-1 or
                 MPEG-2 video; MPEG audio, AC3 and LPCM sound
+    tinyvid     optional: both in one program, which picks the player
+                for each file
+    tinyvid.sh  plays any video file with the best player found
 
 All players share the same window and keys: fullscreen, pause, frame step,
 exact jumps by key or click, volume, mute, on-screen time and help (`h`),
-several files in a row.
+subtitles from a `.srt` file next to the video, deinterlacing, several
+files in a row.
 
 ## Roadmap
 
@@ -23,12 +27,13 @@ several files in a row.
 |---|---|---|---|
 | aviplay | AVI with MPEG-4 ASP or MJPEG video | xvidcore, minimp3, stb_image | done |
 | mpegplay | MPEG-1/2 program streams (.mpg, .vob, .dat) | libmpeg2, liba52, minimp3 | done |
-| ogvplay | Ogg Theora + Vorbis (.ogv) | libtheora, stb_vorbis | maybe later |
 
-Next: `tinyvid.sh` (plays a file with the right player) and, as in
-tinyplay, an optional single binary with all players.
+Together they cover most legacy video files: AVI films of the Xvid/DivX
+years, VCDs, DVD material and MPEG recordings. Done as well: `.srt`
+subtitles, deinterlacing, `tinyvid.sh`, the single `tinyvid` program.
 
-Not planned: MPEG-TS (.ts), H.264/AAC (.mp4, .mkv), DivX 3 (MS-MPEG4).
+Not planned: MPEG-TS (.ts), H.264/AAC (.mp4, .mkv), Ogg Theora (.ogv),
+DivX 3 (MS-MPEG4).
 ffmpeg converts such files to AVI or MPEG that these players play, e.g.
 
     ffmpeg -i in.ogv -c:v libxvid -q:v 3 -vtag XVID -c:a libmp3lame -b:a 192k out.avi
@@ -45,7 +50,16 @@ ffmpeg converts such files to AVI or MPEG that these players play, e.g.
     make AUDIO="oss"        # choose sound backends: pulse oss tinyalsa
     make DEBUG=1
     make sizes              # what each library/object adds to each player
-    make install PREFIX=/usr/local
+    make install PREFIX=/usr/local      # aviplay, mpegplay, tinyvid.sh
+
+    make multi              # tinyvid: both players in one program
+    make install-multi PREFIX=/usr/local
+                            # tinyvid, tinyvid.sh, and links aviplay and
+                            # mpegplay to tinyvid (LINK="ln -f": hard links)
+
+The two players in their own static binaries each carry their own copy of
+the C library code, Xlib and the shared player; tinyvid holds both with one
+copy of those (static glibc: 2.6 MB instead of 4.8 MB).
 
 `CFLAGS` and `LDFLAGS` given to make are added to the build; they don't
 replace `-Os`, the `-ffunction-sections`/`--gc-sections` that drop unused
@@ -60,8 +74,8 @@ their `configure` scripts are not used (small `config.h` files in
 tree builds for 32- and 64-bit. Unused code (the Xvid encoder, unused audio
 paths) is dropped by `--gc-sections`.
 
-Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 306 KB (290 KB with
-`SMALL_FONTS=1`, 326 KB with MJPEG, MP2 and XSHM), mpegplay 200 KB. `make sizes`
+Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 310 KB, mpegplay
+205 KB, tinyvid 410 KB (about 16 KB less each with `SMALL_FONTS=1`). `make sizes`
 (or `make MAP=file.map` and `awk -f tools/mapsize.awk file.map`) shows where
 the bytes of your own build come from.
 
@@ -69,6 +83,8 @@ the bytes of your own build come from.
 
     aviplay  [-f] [-m] [-n] [-s seconds] [-v volume] file.avi ...
     mpegplay [-f] [-m] [-n] [-s seconds] [-v volume] file.mpg ...
+    tinyvid  [-f] [-m] [-n] [-s seconds] [-v volume] file ...
+    tinyvid.sh [-t] file ...
 
     -f     fullscreen
     -m     start muted
@@ -77,7 +93,12 @@ the bytes of your own build come from.
     -v n   volume 0..100 (default 100)
 
 Several files play one after another; files that can't be played are
-skipped with a message.
+skipped with a message. tinyvid plays each file with the player for it,
+known by the file's first bytes (by its name's extension only if they
+don't tell), so AVI and MPEG files can be mixed; run as `aviplay` or
+`mpegplay` (a link of that name), or as `tinyvid aviplay ...`, it is that
+player. tinyvid.sh plays each file with the first player it finds: mpv,
+mplayer, ffplay, then tinyvid's; with `-t` tinyvid's first.
 
 | key | |
 |---|---|
@@ -92,6 +113,9 @@ skipped with a message.
 | f | fullscreen |
 | a | aspect: auto, 4:3, 16:9 |
 | o | show the time all the time |
+| s | subtitles on / off |
+| z / x | subtitles 0.1 s earlier / later |
+| d | deinterlacing: auto (pictures marked interlaced) / off |
 | n, b | next / previous file |
 | h, F1 | help screen |
 | esc | close help, leave fullscreen, or quit |
@@ -108,6 +132,26 @@ seconds without movement, and the screen saver is held off while a film
 plays (not while it is paused). The window has its own icon; for window
 rules its WM_CLASS is the player's name / `Tinyvid` (the class is the same
 for all tinyvid players). The title is the file name.
+
+### Subtitles
+
+A `.srt` file with the same name as the video, next to it (`Film CD1.avi`
+and `Film CD1.srt`, `.SRT` too), is shown at the bottom of the picture in
+white with a black outline, wrapped to the picture's width; the size
+follows the picture. UTF-8 (with or without a byte order mark), UTF-16 and
+old 8-bit files (taken as Windows-1252, as most were) are read; formatting
+tags like `<i>` or `{\an8}` are left out. `s` turns them off, `z` and `x`
+move them by 0.1 s for a file that is a little off. The built-in fonts
+have Latin-1 and Latin Extended-A: Western and Central European languages,
+not Greek or Cyrillic.
+
+### Deinterlacing
+
+Pictures the file marks as interlaced (two fields from different moments,
+as on DVDs and TV recordings) are blended line by line (a linear blend),
+so moving things show no combs. Progressive pictures are left as they are;
+`d` turns it off. mpegplay marks MPEG-2 interlaced pictures; Xvid files are
+progressive almost always.
 
 ## aviplay
 
@@ -215,6 +259,8 @@ is just enough of a window manager to test EWMH fullscreen.
     aviplay.c     AVI reading and decoding (Xvid, MJPEG, MP3, PCM)
     mpegplay.c    MPEG program stream reading and decoding (libmpeg2,
                   liba52, MPEG audio, LPCM)
+    tinyvid.c     main() of tinyvid: both players in one program
+    tinyvid.sh    plays a file with the best player found
     video/        player.c, player.h: what all players share (window,
                   picture, on-screen text, keys, sound output, clock)
     Makefile
@@ -233,8 +279,8 @@ is just enough of a window manager to test EWMH fullscreen.
 
 ## License
 
-The code written for tinyvid (aviplay.c, mpegplay.c, video/, tests/,
-tools/) is under the zlib license, stated at the top of each file and in
+The code written for tinyvid (aviplay.c, mpegplay.c, tinyvid.c, tinyvid.sh,
+video/, tests/, tools/) is under the zlib license, stated at the top of each file and in
 LICENSE. audio/ and xbmfont are zlib too, minimp3 and stb_image public
 domain. Xvid, libmpeg2 and liba52 are under the GNU GPL version 2 or later,
 so the player binaries (built with them) are distributed under the GPL: a

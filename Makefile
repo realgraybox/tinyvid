@@ -6,6 +6,11 @@
 #   make                      both players, native build (dynamic, unless the
 #                             toolchain is i386/uclibc: static by default)
 #   make aviplay | mpegplay   one of them
+#   make multi                tinyvid: both players in one program, which
+#                             picks the player per file (smaller in static
+#                             builds: one copy of libc, Xlib, the player)
+#   make install-multi        tinyvid, plus links aviplay and mpegplay
+#                             (LINK="ln -f" for hard links)
 #   make STATIC=1             static build
 #   make CC=i386-linux-uclibc-gcc
 #   make MJPEG=1              also play Motion-JPEG AVIs (stb_image, ~+30 KB)
@@ -27,6 +32,7 @@ CC      ?= gcc
 AR      ?= ar
 PREFIX  ?= /usr/local
 BINDIR  ?= $(PREFIX)/bin
+LINK    ?= ln -sf
 
 PLAYERS  = aviplay mpegplay
 O        = build
@@ -126,7 +132,7 @@ A52_LIB    = $(O)/liba52.a
 MPEG_INC   = -I./$(MPEG2_DIR)/include -I./$(A52_DIR)/include
 
 # ---------------------------------------------------------------- rules
-.PHONY: all clean install uninstall size sizes
+.PHONY: all multi clean install install-multi uninstall size sizes
 
 all: $(PLAYERS)
 
@@ -165,6 +171,24 @@ $(A52_LIB): $(patsubst %,$(O)/a52/%.o,$(A52_SRCS))
 	rm -f $@
 	$(AR) rcs $@ $^
 
+# tinyvid: both players in one program; their main() is tinyvid.c's
+multi: tinyvid
+
+tinyvid: $(O)/tinyvid.o $(O)/multi/aviplay.o $(O)/multi/mpegplay.o $(PLAYER_OBJS) \
+         $(XVID_LIB) $(MPEG2_LIB) $(A52_LIB)
+	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+$(O)/tinyvid.o: tinyvid.c video/player.h Makefile | $(O)
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
+
+$(O)/multi/aviplay.o: aviplay.c video/player.h third_party/minimp3.h Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) -DTINYVID_MULTI $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
+
+$(O)/multi/mpegplay.o: mpegplay.c video/player.h third_party/minimp3.h Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(MPEG_INC) -DTINYVID_MULTI $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
+
 $(O)/audio/%.o: audio/%.c audio/audio.h Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) -Wno-deprecated-declarations -c -o $@ $<
@@ -192,14 +216,20 @@ size: $(PLAYERS)
 	@ls -l $(PLAYERS)
 
 clean:
-	rm -rf $(O) $(PLAYERS) aviplay-sim mpegplay-sim
+	rm -rf $(O) $(PLAYERS) tinyvid aviplay-sim mpegplay-sim
 
 install: $(PLAYERS)
 	install -d $(DESTDIR)$(BINDIR)
-	install -m 755 $(PLAYERS) $(DESTDIR)$(BINDIR)/
+	install -m 755 $(PLAYERS) tinyvid.sh $(DESTDIR)$(BINDIR)/
+
+install-multi: multi
+	install -d $(DESTDIR)$(BINDIR)
+	install -m 755 tinyvid tinyvid.sh $(DESTDIR)$(BINDIR)/
+	cd $(DESTDIR)$(BINDIR) && for p in $(PLAYERS); do \
+	    rm -f $$p && $(LINK) tinyvid $$p; done
 
 uninstall:
-	cd $(DESTDIR)$(BINDIR) && rm -f $(PLAYERS)
+	cd $(DESTDIR)$(BINDIR) && rm -f $(PLAYERS) tinyvid tinyvid.sh
 
 # Test build: simulated sound device + trace output (see tests/run.sh).
 aviplay-sim: aviplay.c video/player.c video/player.h tests/audio_sim.c $(XVID_LIB)

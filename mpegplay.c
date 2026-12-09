@@ -499,6 +499,10 @@ static int mp_video(double *pts)
                 *pts = pts_to_t(t);
                 if (VF.buf && M.rgb) {
                     copy_picture(M.info->display_fbuf->buf[0]);
+                    /* two fields: coded as field pictures, or a frame of
+                     * interlaced video (MPEG-2 only) */
+                    VF.interlaced = F.mpeg2 && (pic2 != NULL ||
+                        !(M.info->display_picture->flags & PIC_FLAG_PROGRESSIVE_FRAME));
                     return 1;
                 }
                 return 0;
@@ -910,13 +914,27 @@ static int mp_open(const char *path)
     return 0;
 }
 
-static const struct source mpegplay_source = {
+static int mp_probe(const uint8_t *b, int n, const char *path)
+{
+    if (n >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 1 && b[3] == 0xBA)
+        return 2;                   /* a pack header: a program stream */
+    if (n >= 12 && !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "CDXA", 4))
+        return 2;                   /* VCD .dat */
+    return has_extension(path, ".mpg .mpeg .mpe .vob .dat .m2p .vro") ? 1 : 0;
+}
+
+#ifndef TINYVID_MULTI
+static
+#endif
+const struct source mpegplay_source = {
     "mpegplay", "file.mpg",
     mp_open, mp_close, mp_video, mp_seek,
-    mp_audio_seek, mp_audio_read,
+    mp_audio_seek, mp_audio_read, mp_probe,
 };
 
+#ifndef TINYVID_MULTI               /* in tinyvid, tinyvid.c has main() */
 int main(int argc, char **argv)
 {
     return player_main(argc, argv, &mpegplay_source);
 }
+#endif

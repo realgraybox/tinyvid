@@ -129,13 +129,30 @@ if [ -f $C/r404.avi ] || ffmpeg -v error -y -f lavfi -i "testsrc2=size=404x304:r
     rm -rf aviplay-sim build-asan   # next run: normal build again
 fi
 
-echo "== aviplay: two files of different sizes in a row, under AddressSanitizer"
+echo "== aviplay: two files of different sizes in a row, with subtitles (UTF-8 with"
+echo "   tags and a long line, Windows-1252, UTF-16), resized meanwhile; AddressSanitizer"
 [ -f $C/pal169.avi ] || ffmpeg -v error -y -f lavfi -i "testsrc2=size=720x576:rate=25" \
     -f lavfi -i "sine=frequency=440:sample_rate=48000" -t 4 -c:v libxvid -aspect 16:9 \
     -vtag XVID -c:a libmp3lame $C/pal169.avi
+python3 - "$C" <<'EOF'
+import sys
+c = sys.argv[1]
+utf8 = ("1\n00:00:16,000 --> 00:00:30,000\n<i>Æbler</i>, øl og {\\an8}både, and a line too "
+        "long for a small window, which must wrap onto several lines without trouble.\n\n")
+open(c + '/r404.srt', 'w', encoding='utf-8').write('\ufeff' + utf8.replace('\n', '\r\n'))
+open(c + '/pal169.SRT', 'wb').write("1\n00:00:00,100 --> 00:00:04,000\nÅrhus ½ «x»\n".encode('cp1252'))
+EOF
 make -s O=build-asan aviplay-sim CFLAGS="-fsanitize=address -fno-omit-frame-pointer -g" \
     LDFLAGS="-fsanitize=address"
-./aviplay-sim -s 17 $C/r404.avi $C/pal169.avi $C/r404.avi 2>tests/trace.txt || true
+./aviplay-sim -s 17 $C/r404.avi $C/pal169.avi $C/r404.avi 2>tests/trace.txt &
+PLAYER=$!
+sleep 1.5
+for k in x z s s; do
+    tests/xkey key $k
+    for i in 1 2 3; do tests/xkey resize 1000 700; sleep 0.1; tests/xkey resize 160 100; sleep 0.1; done
+done
+tests/xkey key n; sleep 2; tests/xkey resize 300 200; sleep 0.5; tests/xkey key n; sleep 2; tests/xkey key q
+wait $PLAYER || true
 grep -v TRACE tests/trace.txt | grep -v SIM
 echo "AddressSanitizer errors: $(grep -c 'ERROR: AddressSanitizer' tests/trace.txt)"
 rm -rf aviplay-sim build-asan
@@ -152,6 +169,11 @@ SRC="-f lavfi -i testsrc2=size=720x576:rate=25 -f lavfi -i sine=frequency=1000:s
     -bf 2 -aspect 16:9 -c:a mp2 -b:a 192k -f mpeg $M/ntsc169_mp2.mpg
 [ -f $M/longgop.mpg ] || ffmpeg -v error -y $SRC -t 40 -c:v mpeg2video -b:v 3M -g 250 -bf 2 \
     -c:a mp2 -f mpeg $M/longgop.mpg
+# interlaced: 50 pictures a second woven into 25 frames of two fields
+[ -f $M/interlaced.mpg ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=720x576:rate=50 \
+    -f lavfi -i sine=frequency=440:sample_rate=48000 -t 10 \
+    -vf tinterlace=mode=interleave_top,setfield=tff -c:v mpeg2video -b:v 6M \
+    -flags +ildct+ilme -top 1 -c:a mp2 -f mpeg $M/interlaced.mpg
 [ -f $M/vcd.dat ] || python3 -c "
 # VCD .dat: RIFF CDXA around 2352-byte mode 2 form 2 sectors
 import struct
@@ -187,15 +209,31 @@ echo "== mpegplay: controls, two files, under AddressSanitizer"
 rm -f mpegplay-sim
 make -s O=build-asan mpegplay-sim CFLAGS="-fsanitize=address -fno-omit-frame-pointer -g" \
     LDFLAGS="-fsanitize=address"
-./mpegplay-sim -s 5 $M/dvd_ac3.mpg $M/vcd.dat 2>tests/trace.txt &
+./mpegplay-sim -s 5 $M/dvd_ac3.mpg $M/vcd.dat $M/interlaced.mpg 2>tests/trace.txt &
 PLAYER=$!
 sleep 1.5; tests/xkey key Right; sleep 1.2; tests/xkey key Left; sleep 1.2; tests/xkey click 540
 sleep 1.5; tests/xkey key space; tests/xkey key period; tests/xkey key period; tests/xkey key h
 for i in 1 2 3; do tests/xkey resize 1000 700; sleep 0.15; tests/xkey resize 200 120; sleep 0.15; done
 tests/xkey key h; tests/xkey key space; sleep 0.5; tests/xkey key n; sleep 2
-echo "second file: window $(tests/xkey geom)"; tests/xkey key Right; sleep 1.5; tests/xkey key q
+echo "second file: window $(tests/xkey geom)"; tests/xkey key Right; sleep 1.5; tests/xkey key n
+sleep 2; tests/xkey key d; sleep 1; tests/xkey key d; sleep 1; tests/xkey key q
 wait $PLAYER
 grep -v 'TRACE pts' tests/trace.txt | grep -v SIM
 python3 tests/analyse.py tests/trace.txt | grep '^seg [1-9]'
 echo "AddressSanitizer errors: $(grep -c 'ERROR: AddressSanitizer' tests/trace.txt)"
 rm -rf mpegplay-sim build-asan
+
+echo "== tinyvid (both players in one program): a mixed list, and tinyvid.sh -t"
+make -s multi
+cp $M/vcd.mpg tests/clips/mpeg_named.avi
+printf 'not a film\n' > tests/clips/junk.txt
+./tinyvid -n $C/dx50_pcm.avi tests/clips/mpeg_named.avi tests/clips/junk.txt $M/dvd_ac3.mpg \
+    2>tests/trace.txt &
+PLAYER=$!
+sleep 1.5; tests/xkey key n; sleep 1.5; tests/xkey key n; sleep 1.5; tests/xkey key q
+wait $PLAYER || true
+cat tests/trace.txt
+mkdir -p tests/bin
+ln -sf ../../tinyvid tests/bin/mpegplay
+PATH=$PWD/tests/bin:/usr/bin:/bin timeout 3 sh tinyvid.sh -t $M/vcd.dat || true
+rm -rf tests/bin tinyvid tests/clips/mpeg_named.avi tests/clips/junk.txt

@@ -10,3 +10,5 @@ tests/trace.txt
 tests/fakewm
 tests/wm.txt
 /build-asan/
+/tinyvid
+/tests/bin/
