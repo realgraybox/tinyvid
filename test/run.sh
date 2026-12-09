@@ -40,6 +40,8 @@ OPTS=      play 25 divx_vbr.avi
 OPTS="-s 30" play 8 noidx.avi
 OPTS="-s 5" play 12 xvid_mp3.avi SIM_MODE=oss SIM_FRAG=6144
 OPTS="-s 5" play 12 xvid_mp3.avi SIM_MODE=unknown
+# 128 ms fragments, played only whole, two of them (old ALSA OSS emulation)
+OPTS="-s 5" play 12 xvid_mp3.avi SIM_MODE=oss SIM_FRAG=6144 SIM_WHOLE=1 SIM_BUF=256
 OPTS="-s 5" play 12 xvid_mp3.avi SIM_DRIFT=0.01
 
 echo "== controls: pause, jumps, mute, click, resize, quit"

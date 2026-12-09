@@ -97,7 +97,9 @@ name.
   shown when its time comes; pictures that are more than two frames late are
   decoded but not shown. Without sound, the system clock is used.
   About 500 ms of sound is kept queued (`-DAUDIO_TARGET_MS`); devices with
-  less room (TinyALSA's 85 ms) are detected and the target lowered. Pause,
+  less room (TinyALSA's 85 ms) are detected and the target lowered, but
+  never below one whole fragment plus a margin: some OSS drivers play only
+  whole fragments (128 ms on some ALSA OSS emulations). Pause,
   mute and jumps throw the queue away, so its length doesn't slow them.
 - **Jumps** go to the key frame before the target and decode silently up to the
   exact frame, so a jump lands where asked even with 10-second key frame
