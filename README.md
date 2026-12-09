@@ -25,10 +25,10 @@ files in a row.
 | mpegplay | MPEG-1/2 program streams (.mpg, .vob, .dat) | libmpeg2, minimp3, liba52 | next |
 | ogvplay | Ogg Theora + Vorbis (.ogv) | libtheora, stb_vorbis | maybe later |
 
-Next steps: the window, on-screen text, keys and clock move from aviplay.c
-into a shared `video/` part when mpegplay is added; then `tinyvid.sh`
-(plays a file with the right player) and, as in tinyplay, an optional
-single binary with all players.
+The window, on-screen text, keys, sound output and clock are shared by all
+players (`video/player.c`); a player only reads its files and decodes them.
+Next steps after mpegplay: `tinyvid.sh` (plays a file with the right
+player) and, as in tinyplay, an optional single binary with all players.
 
 Not planned: MPEG-TS (.ts), H.264/AAC (.mp4, .mkv), DivX 3 (MS-MPEG4).
 ffmpeg converts such files to AVI or MPEG that these players play, e.g.
@@ -119,9 +119,9 @@ resized freely; the picture keeps its aspect ratio, taken from the stream
 (the pixel aspect in an MPEG-4 header) or the AVI `vprp` header, so
 anamorphic 16:9 files are shown wide. The mouse pointer hides after two
 seconds without movement, and the screen saver is held off while a film
-plays (not while it is paused). The window has its own icon and is named
-`aviplay` / `Aviplay` (WM_CLASS) for window rules; the title is the file
-name.
+plays (not while it is paused). The window has its own icon; for window
+rules its WM_CLASS is `aviplay` / `Tinyvid` (the class is the same for all
+tinyvid players). The title is the file name.
 
 ### How it works
 
@@ -184,7 +184,10 @@ EWMH fullscreen.
 
 ## Layout
 
-    aviplay.c Makefile
+    aviplay.c     AVI reading and decoding (Xvid, MJPEG, MP3, PCM)
+    video/        player.c, player.h: what all players share (window,
+                  picture, on-screen text, keys, sound output, clock)
+    Makefile
     audio/        copy of realgraybox/audio (see audio/SOURCE), zlib
     third_party/  xvidcore/: Xvid 1.3.7, unpacked and unmodified, GPL-2.0+
                   minimp3.h from lieff/minimp3, CC0 (public domain)
@@ -197,7 +200,7 @@ EWMH fullscreen.
 
 ## License
 
-The code written for tinyvid (aviplay.c, tests/, tools/) is under the zlib
+The code written for tinyvid (aviplay.c, video/, tests/, tools/) is under the zlib
 license, stated at the top of each file and in LICENSE. audio/ and xbmfont
 are zlib too, minimp3 and stb_image public domain. Xvid is under the GNU GPL
 version 2 or later, so a player binary built with it, such as aviplay, is
