@@ -77,7 +77,9 @@
 
 struct vinfo VI;
 struct vframe VF;
-static const struct source *S;      /* the player using this */
+static const struct source *S;      /* the player for the open file */
+static const struct source *const *SRCS;   /* all players in this program */
+static int NSRCS;
 static const char *prog = "tinyvid";
 
 /* ======================================================================
@@ -642,6 +644,7 @@ static void x_render(void)
 
 static void osd_render(void);
 static void osd_erase(void);
+static void sub_render(void);
 
 /* The X connection can take more data without blocking. */
 static int x_writable(void)
@@ -684,7 +687,8 @@ static void x_send(void)
         osd_erase();                /* rows the last message box covered */
         if (X.have_pic)
             x_render();
-        osd_render();               /* text goes into the picture */
+        sub_render();               /* text goes into the picture */
+        osd_render();
         X.dirty = 0;
     }
     X.pending = 1;
@@ -833,6 +837,309 @@ static double position(void);
 static int  paused(void);
 static int  volume(void);
 
+/* ======================================================================
+ * subtitles: a .srt file next to the video, drawn into the picture
+ * ====================================================================== */
+
+struct sub_line {
+    double start, end;              /* seconds */
+    char  *text;                    /* lines separated by '\n', tags removed */
+};
+
+static struct {
+    struct sub_line *s;
+    int     n;
+    int     on;                     /* 's' turns them off and on */
+    double  delay;                  /* 'z' / 'x': shown this much later */
+    double  shown_pts;              /* time of the picture on screen */
+    char    file[300];              /* for messages */
+    int     y0, y1;                 /* rows drawn last time */
+} SUB = { NULL, 0, 1, 0, 0, "", 0, 0 };
+
+static void sub_free(void)
+{
+    int i;
+    for (i = 0; i < SUB.n; i++)
+        free(SUB.s[i].text);
+    free(SUB.s);
+    SUB.s = NULL;
+    SUB.n = 0;
+    SUB.file[0] = 0;
+}
+
+/* "01:02:03,456" (or with '.'): seconds, or -1. */
+static double srt_time(const char *p, const char **end)
+{
+    long h, m, sec, ms = 0;
+    char *e;
+
+    h = strtol(p, &e, 10);
+    if (*e != ':') return -1;
+    m = strtol(e + 1, &e, 10);
+    if (*e != ':') return -1;
+    sec = strtol(e + 1, &e, 10);
+    if (*e == ',' || *e == '.') {
+        const char *q = e + 1;
+        int digits = 0;
+        ms = strtol(q, &e, 10);
+        digits = (int)(e - q);
+        while (digits < 3) { ms *= 10; digits++; }
+        while (digits > 3) { ms /= 10; digits--; }
+    }
+    if (end)
+        *end = e;
+    return h * 3600.0 + m * 60.0 + sec + ms / 1000.0;
+}
+
+/* Remove <i>, </font ...> and {\an8}-style tags; trim. In place. */
+static void sub_clean(char *t)
+{
+    char *r = t, *w = t;
+    while (*r) {
+        if (*r == '<' && strchr(r, '>')) {
+            r = strchr(r, '>') + 1;
+        } else if (*r == '{' && r[1] == '\\' && strchr(r, '}')) {
+            r = strchr(r, '}') + 1;
+        } else {
+            *w++ = *r++;
+        }
+    }
+    *w = 0;
+    while (w > t && (w[-1] == ' ' || w[-1] == '\n'))
+        *--w = 0;
+}
+
+static int sub_cmp(const void *a, const void *b)
+{
+    double d = ((const struct sub_line *)a)->start - ((const struct sub_line *)b)->start;
+    return d < 0 ? -1 : d > 0;
+}
+
+/* UTF-16 (with its byte order mark) to UTF-8, in a new buffer. */
+static char *utf16_to_utf8(const unsigned char *b, size_t n, int be)
+{
+    char *out = xrealloc(NULL, n / 2 * 3 + 1), *w = out;
+    size_t i;
+    for (i = 2; i + 1 < n; i += 2) {
+        unsigned c = be ? (unsigned)(b[i] << 8 | b[i + 1]) : (unsigned)(b[i] | b[i + 1] << 8);
+        if (c >= 0xd800 && c < 0xe000)
+            c = '?';                /* outside the fonts anyway */
+        if (c < 0x80) {
+            *w++ = (char)c;
+        } else if (c < 0x800) {
+            *w++ = (char)(0xc0 | c >> 6);
+            *w++ = (char)(0x80 | (c & 0x3f));
+        } else {
+            *w++ = (char)(0xe0 | c >> 12);
+            *w++ = (char)(0x80 | ((c >> 6) & 0x3f));
+            *w++ = (char)(0x80 | (c & 0x3f));
+        }
+    }
+    *w = 0;
+    return out;
+}
+
+static int sub_parse(char *text)
+{
+    char *p = text, *line, *body = NULL;
+    double start = -1, end = -1;
+    int cap = 0;
+
+    for (;;) {
+        char *nl = p ? strchr(p, '\n') : NULL;
+        int blank;
+        line = p;
+        if (line) {
+            if (nl)
+                *nl = 0;
+            if (nl && nl > line && nl[-1] == '\r')
+                nl[-1] = 0;
+            p = nl ? nl + 1 : NULL;
+        }
+        blank = !line || !*line;
+        if (line && strstr(line, "-->")) {          /* a time line */
+            const char *e;
+            start = srt_time(line, &e);
+            end = srt_time(strstr(line, "-->") + 3 + strspn(strstr(line, "-->") + 3, " "), NULL);
+            body = NULL;
+            continue;
+        }
+        if (start >= 0 && !blank) {                 /* a text line */
+            size_t o = body ? strlen(body) : 0;
+            body = xrealloc(body, o + strlen(line) + 2);
+            if (o)
+                body[o++] = '\n';
+            strcpy(body + o, line);
+            continue;
+        }
+        if (start >= 0 && body) {                   /* end of an entry */
+            sub_clean(body);
+            if (*body && end > start) {
+                if (SUB.n == cap) {
+                    cap = cap ? cap * 2 : 256;
+                    SUB.s = xrealloc(SUB.s, (size_t)cap * sizeof(*SUB.s));
+                }
+                SUB.s[SUB.n].start = start;
+                SUB.s[SUB.n].end = end;
+                SUB.s[SUB.n].text = body;
+                SUB.n++;
+            } else {
+                free(body);
+            }
+            body = NULL;
+            start = -1;
+        }
+        if (!line)
+            break;
+    }
+    free(body);
+    qsort(SUB.s, (size_t)SUB.n, sizeof(*SUB.s), sub_cmp);
+    return SUB.n;
+}
+
+/* Subtitles for the video at path: the same name with .srt or .SRT. */
+static void sub_load(const char *path)
+{
+    static const char *const ext[2] = { ".srt", ".SRT" };
+    char name[1024];
+    const char *slash = strrchr(path, '/'), *dot = strrchr(path, '.');
+    size_t base = dot && (!slash || dot > slash) ? (size_t)(dot - path) : strlen(path);
+    int k;
+
+    sub_free();
+    if (base + 5 > sizeof(name))
+        return;
+    for (k = 0; k < 2; k++) {
+        FILE *f;
+        long n;
+        unsigned char *b;
+        char *text;
+
+        memcpy(name, path, base);
+        strcpy(name + base, ext[k]);
+        f = fopen(name, "rb");
+        if (!f)
+            continue;
+        fseek(f, 0, SEEK_END);
+        n = ftell(f);
+        rewind(f);
+        if (n <= 0 || n > 8 * 1024 * 1024) {
+            fclose(f);
+            continue;
+        }
+        b = xrealloc(NULL, (size_t)n + 1);
+        n = (long)fread(b, 1, (size_t)n, f);
+        fclose(f);
+        b[n] = 0;
+        if (n >= 2 && ((b[0] == 0xff && b[1] == 0xfe) || (b[0] == 0xfe && b[1] == 0xff))) {
+            text = utf16_to_utf8(b, (size_t)n, b[0] == 0xfe);
+            free(b);
+        } else {
+            text = (char *)b;       /* UTF-8, or 8-bit (taken as Windows-1252) */
+            if (n >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf)
+                memmove(text, text + 3, (size_t)n - 2);
+        }
+        if (sub_parse(text) > 0) {
+            const char *bn = strrchr(name, '/');
+            snprintf(SUB.file, sizeof(SUB.file), "%.250s", bn ? bn + 1 : name);
+            msg("subtitles from %s (%d lines)\n", SUB.file, SUB.n);
+        }
+        free(text);
+        return;
+    }
+}
+
+/* The subtitle text for time t, or NULL. */
+static const char *sub_at(double t)
+{
+    int lo = 0, hi = SUB.n - 1, i;
+
+    if (!SUB.n || t < SUB.s[0].start)
+        return NULL;
+    while (lo < hi) {               /* last one starting at or before t */
+        int mid = (lo + hi + 1) / 2;
+        if (SUB.s[mid].start <= t) lo = mid;
+        else hi = mid - 1;
+    }
+    for (i = lo; i >= 0 && i > lo - 4; i--)     /* overlaps: the latest wins */
+        if (SUB.s[i].end > t)
+            return SUB.s[i].text;
+    return NULL;
+}
+
+/* Draw text with a black outline, so it reads on any picture. */
+static void draw_outlined(int x, int y, const char *t)
+{
+    int o = O.scale, dx, dy;
+    for (dy = -o; dy <= o; dy += o)
+        for (dx = -o; dx <= o; dx += o)
+            if (dx || dy)
+                draw_text(x + dx, y + dy, t, X.black);
+    draw_text(x, y, t, X.white);
+}
+
+#define SUB_LINES 8
+
+/* Put the subtitle for the picture on screen into the window picture:
+ * centred near the bottom of the video, wrapped to its width. */
+static void sub_render(void)
+{
+    const char *t;
+    char buf[SUB_LINES][256];
+    int nl = 0, lh, maxw, i, y;
+
+    if (!SUB.on || !SUB.n || O.help)
+        return;
+    t = sub_at(SUB.shown_pts - SUB.delay);
+    if (!t)
+        return;
+    osd_pick_font(X.rh / 14);
+    lh = O.font->height * O.scale;
+    maxw = X.rw * 9 / 10;
+
+    /* words onto lines no wider than maxw; the file's line breaks stay */
+    while (*t && nl < SUB_LINES) {
+        const char *e = strchr(t, '\n');
+        size_t len = e ? (size_t)(e - t) : strlen(t);
+        char *cur = buf[nl];
+        cur[0] = 0;
+        while (len > 0 && nl < SUB_LINES) {
+            size_t w = strcspn(t, " \n");
+            char tryb[256];
+            if (w > len) w = len;
+            if (w > 200) w = 200;
+            snprintf(tryb, sizeof(tryb), "%s%s%.*s", cur, *cur ? " " : "", (int)w, t);
+            if (*cur && text_width(tryb) > maxw) {
+                if (++nl >= SUB_LINES)
+                    break;
+                cur = buf[nl];
+                snprintf(cur, 256, "%.*s", (int)w, t);
+            } else {
+                memcpy(cur, tryb, strlen(tryb) + 1);
+            }
+            t += w;
+            len -= w;
+            while (len > 0 && *t == ' ') { t++; len--; }
+        }
+        if (*cur)
+            nl++;
+        if (e && t == e)
+            t++;
+        else if (!e)
+            break;
+    }
+    if (!nl)
+        return;
+    y = X.ry + X.rh - lh / 2 - nl * lh;
+    if (y < 0)
+        y = 0;
+    for (i = 0; i < nl; i++)
+        draw_outlined((X.ww - text_width(buf[i])) / 2, y + i * lh, buf[i]);
+    SUB.y0 = y - O.scale;
+    SUB.y1 = y + nl * lh + O.scale;
+}
+
+
 /* Show a message for a while (seconds; 0 = until replaced). */
 static void osd_show(int kind, const char *text, double seconds)
 {
@@ -842,18 +1149,26 @@ static void osd_show(int kind, const char *text, double seconds)
     x_show(1);
 }
 
-static void osd_erase(void)
+static void erase_rows(int *y0, int *y1)
 {
     /* The window may have shrunk since those rows were drawn: stay inside
      * the current picture. */
-    if (O.y1 > X.wh)
-        O.y1 = X.wh;
-    if (O.y0 < 0)
-        O.y0 = 0;
-    if (O.y1 > O.y0)
-        memset(X.disp + (size_t)O.y0 * X.ww * X.pb, 0,
-               (size_t)(O.y1 - O.y0) * X.ww * X.pb);
-    O.y0 = O.y1 = 0;
+    if (*y1 > X.wh)
+        *y1 = X.wh;
+    if (*y0 < 0)
+        *y0 = 0;
+    if (*y1 > *y0)
+        memset(X.disp + (size_t)*y0 * X.ww * X.pb, 0,
+               (size_t)(*y1 - *y0) * X.ww * X.pb);
+    *y0 = *y1 = 0;
+}
+
+/* Clear the rows the last message box and subtitle used (they may reach
+ * into the black borders, which the video doesn't repaint). */
+static void osd_erase(void)
+{
+    erase_rows(&O.y0, &O.y1);
+    erase_rows(&SUB.y0, &SUB.y1);
 }
 
 static const char *const help_lines[] = {
@@ -871,6 +1186,9 @@ static const char *const help_lines[] = {
     "f, dbl-click  fullscreen",
     "a             aspect: auto, 4:3, 16:9",
     "o             show the time",
+    "s             subtitles on / off",
+    "z x           subtitles earlier / later",
+    "d             deinterlace: auto / off",
     "n, b          next / previous file",
     "h, F1         this help",
     "q             quit",
@@ -997,6 +1315,7 @@ static void vf_update(void)
     VF.stride = VI.width * X.pb;
     VF.format = X.fmt;
     VF.bpp = X.pb;
+    VF.interlaced = 0;              /* the source says so per picture */
 }
 
 void vid_set_aspect(double a)
@@ -1040,6 +1359,54 @@ static void video_alloc(void)
     memset(X.dec_next, 0, n);
     X.have_pic = 0;
     vf_update();
+}
+
+/* ======================================================================
+ * deinterlacing: a linear blend, (1 2 1) / 4 over each pixel's column, so
+ * the two fields of an interlaced picture show as one, without combs
+ * ====================================================================== */
+
+static int deint_on = 1;            /* 'd': 1 = pictures marked interlaced */
+static uint8_t *deint_prev;         /* the row above, as it was */
+
+static uint32_t avg32(uint32_t a, uint32_t b)
+{
+    return (a & b) + (((a ^ b) & 0xfefefefe) >> 1);
+}
+
+static uint16_t avg16(uint16_t a, uint16_t b, uint16_t m)
+{
+    return (uint16_t)((a & b) + (((a ^ b) & m) >> 1));
+}
+
+static void deinterlace(uint8_t *pic)
+{
+    size_t stride = (size_t)VI.width * X.pb;
+    int y, x, w = VI.width;
+
+    if (VI.height < 3)
+        return;
+    deint_prev = xrealloc(deint_prev, stride);
+    memcpy(deint_prev, pic, stride);
+    for (y = 1; y < VI.height - 1; y++) {
+        uint8_t *cur = pic + (size_t)y * stride, *nxt = cur + stride;
+        if (X.pb == 4) {
+            uint32_t *c = (uint32_t *)cur, *n = (uint32_t *)nxt, *p = (uint32_t *)deint_prev;
+            for (x = 0; x < w; x++) {
+                uint32_t o = c[x];
+                c[x] = avg32(avg32(p[x], n[x]), o);
+                p[x] = o;
+            }
+        } else {
+            uint16_t *c = (uint16_t *)cur, *n = (uint16_t *)nxt, *p = (uint16_t *)deint_prev;
+            uint16_t m = X.fmt == PIX_RGB565 ? 0xf7de : 0x7bde;
+            for (x = 0; x < w; x++) {
+                uint16_t o = c[x];
+                c[x] = avg16(avg16(p[x], n[x], m), o, m);
+                p[x] = o;
+            }
+        }
+    }
 }
 
 /* ======================================================================
@@ -1440,11 +1807,14 @@ static void present(void)
     else
         fprintf(stderr, "TRACE pts=%.4f clock=%.4f\n", V.pts, clock_now());
 #endif
+    if (VF.interlaced && deint_on)
+        deinterlace(X.dec_next);
     t = X.dec;                      /* the new picture is now the shown one */
     X.dec = X.dec_next;
     X.dec_next = t;
     vf_update();
     X.have_pic = 1;
+    SUB.shown_pts = V.pts;          /* the subtitle goes with the picture */
     x_show(1);
     V.last_shown = now_s();
 }
@@ -1503,6 +1873,30 @@ static void key(KeySym ks)
         O.time_on = !O.time_on;
         O.kind = OSD_NONE;
         x_show(1);
+        break;
+    case XK_s:
+        if (!SUB.n) {
+            osd_show(OSD_TEXT, "No subtitles (a .srt file of the same name)", 2);
+        } else {
+            char t[400];
+            SUB.on = !SUB.on;
+            snprintf(t, sizeof(t), SUB.on ? "Subtitles: %s" : "Subtitles off", SUB.file);
+            osd_show(OSD_TEXT, t, 2);
+        }
+        break;
+    case XK_z: case XK_x:
+        if (SUB.n) {
+            char t[64];
+            SUB.delay += ks == XK_x ? 0.1 : -0.1;
+            if (SUB.delay > -0.05 && SUB.delay < 0.05)
+                SUB.delay = 0;
+            snprintf(t, sizeof(t), "Subtitles %+.1f s", SUB.delay);
+            osd_show(OSD_TEXT, t, 1.5);
+        }
+        break;
+    case XK_d:
+        deint_on = !deint_on;
+        osd_show(OSD_TEXT, deint_on ? "Deinterlace: auto" : "Deinterlace: off", 1.5);
         break;
     case XK_h: case XK_F1: case XK_question:
         O.help = !O.help;
@@ -1770,7 +2164,7 @@ static void natural_size(int *w, int *h)
 static void usage(void)
 {
     fprintf(stderr, "usage: %s [-f] [-m] [-n] [-s seconds] [-v volume] %s ...\n",
-            prog, S->files);
+            prog, NSRCS == 1 ? S->files : "file");
     fprintf(stderr,
         "  -f     fullscreen\n"
         "  -m     start muted\n"
@@ -1780,13 +2174,82 @@ static void usage(void)
         "Press h in the window for the keys.\n");
 }
 
+int has_extension(const char *path, const char *list)
+{
+    const char *slash = strrchr(path, '/'), *dot = strrchr(path, '.');
+    size_t n;
+
+    if (!dot || (slash && dot < slash))
+        return 0;
+    n = strlen(dot);
+    while (*list) {
+        size_t k = strcspn(list, " ");
+        if (k == n) {
+            size_t j;
+            for (j = 0; j < n; j++) {
+                char c = dot[j];
+                if (c >= 'A' && c <= 'Z')
+                    c = (char)(c - 'A' + 'a');
+                if (c != list[j])
+                    break;
+            }
+            if (j == n)
+                return 1;
+        }
+        list += k;
+        while (*list == ' ')
+            list++;
+    }
+    return 0;
+}
+
+/* The player for path: with one player, that one; else the surest probe. */
+static const struct source *pick_source(const char *path)
+{
+    uint8_t head[64];
+    int n = 0, i, best = 0;
+    const struct source *s = NULL;
+    FILE *f;
+
+    if (NSRCS == 1)
+        return SRCS[0];
+    memset(head, 0, sizeof(head));
+    f = fopen(path, "rb");
+    if (!f) {
+        perror(path);
+        return NULL;
+    }
+    n = (int)fread(head, 1, sizeof(head), f);
+    fclose(f);
+    for (i = 0; i < NSRCS; i++) {
+        int p = SRCS[i]->probe ? SRCS[i]->probe(head, n, path) : 0;
+        if (p > best) {
+            best = p;
+            s = SRCS[i];
+        }
+    }
+    if (!s)
+        fprintf(stderr, "%s: not a file %s plays\n", path, prog);
+    return s;
+}
+
 int player_main(int argc, char **argv, const struct source *src)
+{
+    const struct source *one[1];
+    one[0] = src;
+    return player_main_multi(argc, argv, src->name, one, 1);
+}
+
+int player_main_multi(int argc, char **argv, const char *name,
+                      const struct source *const *srcs, int nsrcs)
 {
     double start = 0;
     int opt, nosound = 0, fullscreen = 0, i, dir = 1, played = 0, res = END_NEXT;
 
-    S = src;
-    prog = src->name;
+    SRCS = srcs;
+    NSRCS = nsrcs;
+    S = srcs[0];
+    prog = name;
 
     A.volume = 100;
     while ((opt = getopt(argc, argv, "fmns:v:h")) != -1) {
@@ -1819,8 +2282,11 @@ int player_main(int argc, char **argv, const struct source *src)
         P.index = i;
         memset(&VI, 0, sizeof(VI));
         VF.buf = NULL;              /* while opening: headers only */
-        if (S->open(P.name) < 0 || VI.width <= 0 || VI.height <= 0) {
-            S->close();
+        S = pick_source(P.name);
+        if (!S || S->open(P.name) < 0 || VI.width <= 0 || VI.height <= 0) {
+            if (S)
+                S->close();
+            S = srcs[0];
             i += dir;               /* skip it, in the direction we go */
             continue;
         }
@@ -1842,6 +2308,8 @@ int player_main(int argc, char **argv, const struct source *src)
             audio_init_stream();
         V.have = V.eof = 0;
         x_set_title(P.name);
+        sub_load(P.name);
+        SUB.shown_pts = -1;
         if (P.count > 1)
             snprintf(msg, sizeof(msg), "[%d/%d] %s", i + 1, P.count,
                      strrchr(P.name, '/') ? strrchr(P.name, '/') + 1 : P.name);

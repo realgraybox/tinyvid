@@ -38,10 +38,12 @@
 #include <xvid.h>
 #include "player.h"
 
+#ifndef TINYVID_MULTI               /* in tinyvid, mpegplay.c has minimp3 */
 #ifndef WITH_MP2
 #define MINIMP3_ONLY_MP3
 #endif
 #define MINIMP3_IMPLEMENTATION
+#endif
 #include "minimp3.h"
 
 #ifdef WITH_MJPEG
@@ -915,13 +917,25 @@ static int avi_open_all(const char *path)
     return 0;
 }
 
-static const struct source aviplay_source = {
+static int avi_probe(const uint8_t *b, int n, const char *path)
+{
+    if (n >= 12 && !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "AVI ", 4))
+        return 2;
+    return has_extension(path, ".avi .divx") ? 1 : 0;
+}
+
+#ifndef TINYVID_MULTI
+static
+#endif
+const struct source aviplay_source = {
     "aviplay", "file.avi",
     avi_open_all, avi_close_all, avi_video, avi_seek,
-    avi_audio_seek, avi_audio_read,
+    avi_audio_seek, avi_audio_read, avi_probe,
 };
 
+#ifndef TINYVID_MULTI               /* in tinyvid, tinyvid.c has main() */
 int main(int argc, char **argv)
 {
     return player_main(argc, argv, &aviplay_source);
 }
+#endif

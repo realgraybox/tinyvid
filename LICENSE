@@ -1,7 +1,7 @@
 tinyvid
 
-The code written for tinyvid (aviplay.c, mpegplay.c, video/, the files in
-tests/ and tools/)
+The code written for tinyvid (aviplay.c, mpegplay.c, tinyvid.c, tinyvid.sh,
+video/, the files in tests/ and tools/)
 is under the zlib license, as stated at the top of each file:
 
   Copyright (C) 2026 M. Glargaard, aka graybox

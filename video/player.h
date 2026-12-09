@@ -56,6 +56,8 @@ struct vframe {
     int      stride;
     int      format;        /* PIX_* */
     int      bpp;           /* bytes per pixel: 4 or 2 */
+    int      interlaced;    /* set by the source: this picture is two fields
+                               (the player then deinterlaces it, 'd') */
 };
 extern struct vframe VF;
 
@@ -82,6 +84,11 @@ struct source {
      * at VI.audio_rate, up to max at a time; 0 at the end. */
     void   (*audio_seek)(double t);
     int    (*audio_read)(int16_t *pcm, int max);
+
+    /* How sure this player is that it plays the file, from its first bytes
+     * (head, n of them) and its name: 2 = its format, 1 = its name's
+     * extension, 0 = not. Used when one program has several players. */
+    int    (*probe)(const uint8_t *head, int n, const char *path);
 };
 
 /* For the source */
@@ -92,5 +99,14 @@ void  *xrealloc(void *p, size_t n);
 void   msg(const char *fmt, ...);   /* "<name>: ..." on stderr */
 
 int    player_main(int argc, char **argv, const struct source *src);
+
+/* Several players in one program (tinyvid): each file goes to the player
+ * whose probe is surest. name is the program's name for messages. */
+int    player_main_multi(int argc, char **argv, const char *name,
+                         const struct source *const *srcs, int n);
+
+/* For probes: does the file name end in one of the extensions in list
+ * (e.g. ".mpg .mpeg"), case ignored? */
+int    has_extension(const char *path, const char *list);
 
 #endif
