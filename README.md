@@ -197,6 +197,9 @@ EWMH fullscreen.
 
 ## License
 
-aviplay is built with Xvid, which is under the GNU GPL version 2 or later,
-so an aviplay binary is distributed under the GPL. audio/ and xbmfont are
-under the zlib license, minimp3 and stb_image are public domain.
+The code written for tinyvid (aviplay.c, tests/, tools/) is under the zlib
+license, stated at the top of each file and in LICENSE. audio/ and xbmfont
+are zlib too, minimp3 and stb_image public domain. Xvid is under the GNU GPL
+version 2 or later, so a player binary built with it, such as aviplay, is
+distributed under the GPL: a binary release comes with the GPL text and the
+source it was built from (this repository at the release's tag).
