@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Summarise a TRACE log from xvidplay-sim: per segment (between jumps) the
+# Summarise a TRACE log from aviplay-sim: per segment (between jumps) the
 # offset between the picture shown and the sound heard at that moment.
 import re,sys,statistics as s
 seg=[[]];seeks=[]

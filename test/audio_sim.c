@@ -19,7 +19,7 @@
 static int rate, open_, mode, frag = 1024, bufcap;
 static double drift, last;
 static double written, played;      /* frames */
-static int underruns, starving;
+static int underruns, starving, peak;
 
 static double now(void)
 {
@@ -54,7 +54,7 @@ int audio_init_backend(enum audio_backend b, int r, int ch)
     drift = (e = getenv("SIM_DRIFT")) ? atof(e) : 0;
     bufcap = (int)((double)rate * ((e = getenv("SIM_BUF")) ? atof(e) : 500) / 1000);
     written = played = 0;
-    underruns = starving = 0;
+    underruns = starving = peak = 0;
     last = now();
     open_ = 1;
     return 0;
@@ -64,8 +64,10 @@ int audio_init(int r, int ch) { return audio_init_backend(AUDIO_BACKEND_PULSE, r
 
 int audio_write(const int16_t *pcm, int frames)
 {
-    (void)pcm;
+    int k;
     if (!open_) return -1;
+    for (k = 0; k < 2 * frames; k++)
+        if (pcm[k] > peak) peak = pcm[k];
     for (;;) {
         advance();
         if (written - played + frames <= bufcap) break;
@@ -96,7 +98,7 @@ int audio_fragment_frames(void) { return mode == 1 ? frag : 0; }
 static void report(void)
 {
     if (open_)
-        fprintf(stderr, "SIM underruns=%d\n", underruns);
+        fprintf(stderr, "SIM underruns=%d peak=%d\n", underruns, peak);
     open_ = 0;
 }
 void audio_close(void) { report(); }

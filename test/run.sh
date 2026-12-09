@@ -3,8 +3,9 @@
 # Needs: Xvfb, ffmpeg (with libxvid and libmp3lame), python3.
 # Run from the top directory: sh test/run.sh
 set -e
-make -s xvidplay-sim
+make -s aviplay-sim
 cc -o test/xkey test/xkey.c -lX11
+cc -o test/fakewm test/fakewm.c -lX11
 C=test/clips
 mkdir -p $C
 [ -f $C/xvid_mp3.avi ] || ffmpeg -v error -y -f lavfi -i "testsrc2=size=720x304:rate=30000/1001" \
@@ -31,7 +32,7 @@ export SIM_BUF=800   # like the Pulse buffer of the real build
 play() {  # play <seconds> <file> [env...] -- [player options]
     t=$1; f=$2; shift 2
     echo "== $f $*"
-    timeout $t env "$@" ./xvidplay-sim $OPTS $C/$f 2>test/trace.txt || true
+    timeout $t env "$@" ./aviplay-sim $OPTS $C/$f 2>test/trace.txt || true
     python3 test/analyse.py test/trace.txt | grep -v 'seg 0 frames 0'
 }
 OPTS=      play 25 dx50_pcm.avi
@@ -42,7 +43,7 @@ OPTS="-s 5" play 12 xvid_mp3.avi SIM_MODE=unknown
 OPTS="-s 5" play 12 xvid_mp3.avi SIM_DRIFT=0.01
 
 echo "== controls: pause, jumps, mute, click, resize, quit"
-./xvidplay-sim -s 20 $C/xvid_mp3.avi 2>test/trace.txt &
+./aviplay-sim -s 20 $C/xvid_mp3.avi 2>test/trace.txt &
 PLAYER=$!
 sleep 2; test/xkey key space; sleep 1; test/xkey key space; sleep 1.5
 test/xkey key Right; sleep 1.5; test/xkey key m; sleep 1; test/xkey click 180; sleep 1.5
@@ -51,7 +52,27 @@ sleep 1; test/xkey key q; wait $PLAYER
 python3 test/analyse.py test/trace.txt; grep SIM test/trace.txt | sort | uniq -c
 
 echo "== X server frozen 10 x 1 s (window manager grabs during moves)"
-SIM_BUF=800 ./xvidplay-sim -s 5 $C/xvid_mp3.avi 2>test/trace.txt &
+SIM_BUF=800 ./aviplay-sim -s 5 $C/xvid_mp3.avi 2>test/trace.txt &
 PLAYER=$!
 sleep 2; test/xkey grab 1000 10; sleep 1; test/xkey key q; wait $PLAYER
 python3 test/analyse.py test/trace.txt | grep -v 'seg 0'; grep SIM test/trace.txt
+
+echo "== OSD, help, aspect, frame step, volume, several files (no window manager)"
+./aviplay-sim -v 50 -s 20 $C/xvid_mp3.avi $C/dx50_pcm.avi 2>test/trace.txt &
+PLAYER=$!
+sleep 1; test/xkey key space; test/xkey key period; test/xkey key period
+test/xkey key h; sleep 0.3; test/xkey key h; test/xkey key a; test/xkey key o
+test/xkey key minus; test/xkey key space; sleep 1; test/xkey key n; sleep 1
+test/xkey key q; wait $PLAYER
+grep -v TRACE test/trace.txt
+
+echo "== EWMH fullscreen with test/fakewm"
+test/fakewm > test/wm.txt &
+WM=$!
+sleep 0.5
+./aviplay-sim -s 5 $C/xvid_mp3.avi 2>/dev/null &
+PLAYER=$!
+sleep 1; echo "window $(test/xkey geom)"; test/xkey key f; sleep 0.5
+echo "fullscreen $(test/xkey geom)"; test/xkey key Escape; sleep 0.5
+echo "back $(test/xkey geom)"; test/xkey key q; wait $PLAYER
+kill $WM; cat test/wm.txt

@@ -1,4 +1,4 @@
-# xvidplay - small AVI player (Xvid/DivX 4/5 + MP3/PCM, X11)
+# aviplay - small AVI player (Xvid/DivX 4/5 + MP3/PCM, X11)
 #
 #   make                      native build (dynamic, unless the toolchain is
 #                             i386/uclibc, which links static by default)
@@ -6,6 +6,8 @@
 #   make CC=i386-linux-uclibc-gcc
 #   make MJPEG=1              also play Motion-JPEG AVIs (stb_image, ~+30 KB)
 #   make MP2=1                also play MPEG-1/2 Layer I/II audio
+#   make SMALL_FONTS=1        on-screen text from the 6x13 font only (~17 KB
+#                             smaller; large screens get it scaled up)
 #   make XSHM=1               MIT-SHM pictures (needs libXext): pictures cost
 #                             the X connection almost nothing
 #   make AUDIO="oss"          audio backends: any of pulse oss tinyalsa
@@ -20,12 +22,13 @@ AR      ?= ar
 PREFIX  ?= /usr/local
 BINDIR  ?= $(PREFIX)/bin
 
-TARGET   = xvidplay
+TARGET   = aviplay
 O        = build
 
 MJPEG   ?= 0
 MP2     ?= 0
 XSHM    ?= 0
+SMALL_FONTS ?= 0
 DEBUG   ?= 0
 AUDIO   ?= pulse oss tinyalsa
 
@@ -61,18 +64,21 @@ SECTIONS = -ffunction-sections -fdata-sections
 BASE     = $(OPT) $(SECTIONS)
 WARN     = -Wall -Wextra -Wno-unused-parameter
 
-CPPFLAGS += -I./xvidcore/src -I./audio
+CPPFLAGS += -I./xvidcore/src -I./audio -I./xbmfont
 CPPFLAGS += $(foreach b,$(AUDIO),-DAUDIO_HAVE_$(shell echo $(b) | tr a-z A-Z))
-# About 500 ms of sound is kept queued (AUDIO_TARGET_MS in xvidplay.c) so a
+# About 500 ms of sound is kept queued (AUDIO_TARGET_MS in aviplay.c) so a
 # busy desktop can't starve it; the device buffers must hold more than that:
 # Pulse 750 ms, OSS 32 fragments of 4 KB (680 ms at 48 kHz stereo).
-CPPFLAGS += -DAUDIO_PULSE_APP_NAME='"xvidplay"' -DAUDIO_PULSE_LATENCY_MS=750 -DAUDIO_PULSE_PERIOD_MS=25
+CPPFLAGS += -DAUDIO_PULSE_APP_NAME='"aviplay"' -DAUDIO_PULSE_LATENCY_MS=750 -DAUDIO_PULSE_PERIOD_MS=25
 CPPFLAGS += -DAUDIO_OSS_FRAGMENT=0x0020000C
 ifeq ($(MJPEG),1)
     CPPFLAGS += -DWITH_MJPEG
 endif
 ifeq ($(MP2),1)
     CPPFLAGS += -DWITH_MP2
+endif
+ifeq ($(SMALL_FONTS),1)
+    CPPFLAGS += -DSMALL_FONTS
 endif
 ifeq ($(XSHM),1)
     CPPFLAGS += -DWITH_XSHM
@@ -81,7 +87,7 @@ endif
 
 LDBASE = -Wl,--gc-sections $(STRIP_LD)
 ifneq ($(MAP),)
-    LDBASE += -Wl,-Map,$(MAP)      # make MAP=xvidplay.map; see tools/mapsize.awk
+    LDBASE += -Wl,-Map,$(MAP)      # make MAP=aviplay.map; see tools/mapsize.awk
 endif
 ifeq ($(STATIC),1)
     LDBASE += -static
@@ -101,7 +107,7 @@ AUDIO_SRCS = audio/audio.c
 ifneq ($(filter tinyalsa,$(AUDIO)),)
     AUDIO_SRCS += audio/pcm.c
 endif
-APP_OBJS = $(O)/xvidplay.o $(patsubst audio/%.c,$(O)/audio/%.o,$(AUDIO_SRCS))
+APP_OBJS = $(O)/aviplay.o $(patsubst audio/%.c,$(O)/audio/%.o,$(AUDIO_SRCS))
 
 # ---------------------------------------------------------------- rules
 .PHONY: all clean install uninstall size sizes
@@ -111,7 +117,7 @@ all: $(TARGET)
 $(TARGET): $(APP_OBJS) $(XVID_LIB)
 	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $(APP_OBJS) $(XVID_LIB) $(LDLIBS)
 
-$(O)/xvidplay.o: xvidplay.c minimp3.h stb_image.h audio/audio.h Makefile | $(O)
+$(O)/aviplay.o: aviplay.c minimp3.h stb_image.h audio/audio.h xbmfont/xbmfont.h Makefile | $(O)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
 $(O)/audio/%.o: audio/%.c audio/audio.h Makefile
@@ -141,7 +147,7 @@ size: $(TARGET)
 	@ls -l $(TARGET)
 
 clean:
-	rm -rf $(O) $(TARGET) xvidplay-sim
+	rm -rf $(O) $(TARGET) aviplay-sim
 
 install: $(TARGET)
 	install -d $(DESTDIR)$(BINDIR)
@@ -151,6 +157,6 @@ uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/$(TARGET)
 
 # Test build: simulated sound device + trace output (see test/run.sh).
-xvidplay-sim: xvidplay.c test/audio_sim.c $(XVID_LIB)
-	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DXVIDPLAY_TRACE -o $@ \
-		xvidplay.c test/audio_sim.c $(XVID_LIB) $(LDBASE) $(LDFLAGS) $(LDLIBS)
+aviplay-sim: aviplay.c test/audio_sim.c $(XVID_LIB)
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DAVIPLAY_TRACE -o $@ \
+		aviplay.c test/audio_sim.c $(XVID_LIB) $(LDBASE) $(LDFLAGS) $(LDLIBS)

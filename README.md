@@ -1,4 +1,4 @@
-# xvidplay
+# aviplay
 
 A small AVI player for X11, built on xvidcore. One C file, single threaded,
 no FFmpeg. Plays the kind of AVI files that used to be everywhere:
@@ -23,6 +23,7 @@ their first 1 GB part.
     make CC=i386-linux-uclibc-gcc     # i386 / uclibc toolchains link static by default
     make MJPEG=1 MP2=1      # optional decoders
     make XSHM=1             # MIT-SHM pictures (needs libXext), see below
+    make SMALL_FONTS=1      # on-screen text from the small font only (~16 KB less)
     make AUDIO="oss"        # choose sound backends: pulse oss tinyalsa
     make DEBUG=1
     make sizes              # what each library/object adds to the program
@@ -37,32 +38,54 @@ same compiler and flags; its `configure` script is not used. Plain C, no
 assembly, so the same tree builds for 32- and 64-bit. Unused code (the Xvid
 encoder, unused audio paths) is dropped by `--gc-sections`.
 
-Sizes (x86-64, gcc 13, `-Os`, stripped): 269 KB dynamic; 277 KB with MJPEG.
-`make sizes` (or `make MAP=file.map` and `awk -f tools/mapsize.awk file.map`)
-shows where the bytes of your own build come from. On the same toolchain,
-the program is about 15 KB larger than the original single-file version.
+Sizes (x86-64, gcc 13, `-Os`, stripped): 306 KB dynamic, 290 KB with
+`SMALL_FONTS=1`, 318 KB with MJPEG, MP2 and XSHM. `make sizes` (or
+`make MAP=file.map` and `awk -f tools/mapsize.awk file.map`) shows where the
+bytes of your own build come from.
 
 ## Using
 
-    xvidplay [-s seconds] [-m] [-n] file.avi
+    aviplay [-f] [-m] [-n] [-s seconds] [-v volume] file.avi ...
 
-    -s t   start at t seconds
+    -f     fullscreen
     -m     start muted
     -n     no sound
+    -s t   start the first file at t seconds
+    -v n   volume 0..100 (default 100)
+
+Several files play one after another; files that can't be played are
+skipped with a message.
 
 | key | |
 |---|---|
-| space, p | pause / resume |
-| m | mute / unmute |
+| space, p | pause / play (the time stays on screen while paused) |
+| . | next frame (pauses first) |
 | left / right | -/+ 10 s |
 | down / up | -/+ 1 min |
 | page down / up | -/+ 10 min |
-| home | start |
-| q, esc | quit |
+| home | start of the file |
+| + -  (or 9 0) | volume, in 5 % steps |
+| m | mute / unmute |
+| f | fullscreen |
+| a | aspect: auto, 4:3, 16:9 |
+| o | show the time all the time |
+| n, b | next / previous file |
+| h, F1 | help screen |
+| esc | close help, leave fullscreen, or quit |
+| q | quit |
 | click | jump to that point (left edge = start, right edge = end) |
+| double click | fullscreen |
 | wheel | -/+ 10 s |
 
-The window can be resized freely; the picture keeps its aspect ratio.
+Jumps, pause, volume and mute show a short message with the time or volume
+and a bar; each file shows its name for a few seconds. The window can be
+resized freely; the picture keeps its aspect ratio, taken from the stream
+(the pixel aspect in an MPEG-4 header) or the AVI `vprp` header, so
+anamorphic 16:9 files are shown wide. The mouse pointer hides after two
+seconds without movement, and the screen saver is held off while a film
+plays (not while it is paused). The window has its own icon and is named
+`aviplay` / `Aviplay` (WM_CLASS) for window rules; the title is the file
+name.
 
 ## How it works
 
@@ -94,6 +117,16 @@ The window can be resized freely; the picture keeps its aspect ratio.
 - **Redraw.** The window has no background, so the server never blanks it; an
   exposed or resized window is repainted from the last picture without
   decoding anything. A burst of resize/expose events costs one repaint.
+- **On-screen text** is drawn into the picture before it is sent, with the
+  built-in fonts of [xbmfont](https://github.com/realgraybox/xbmfont) (in
+  `xbmfont/`): no server fonts, no flicker, same look everywhere, and the
+  size follows the window. Decoding writes into a second buffer, so redrawing
+  the text while paused never shows a frame decoded ahead of its time.
+- **Fullscreen** uses the window manager's EWMH fullscreen state where it has
+  one, and otherwise covers the screen itself.
+- **Volume** is applied to the samples (squared, so 50 % is about -12 dB);
+  the sound restarts with the new volume once the key is released, so it is
+  heard at once despite the queue.
 
 ## Tests
 
@@ -102,4 +135,5 @@ simulated sound card (`test/audio_sim.c`, which can mimic coarse OSS
 reporting, an unknown queue depth and a fast or slow card clock), sends key
 presses and clicks, freezes the X server the way some window managers do
 during moves, and prints how far apart picture and sound were and how often
-the sound ran dry.
+the sound ran dry. `test/fakewm.c` is just enough of a window manager to test
+EWMH fullscreen.
