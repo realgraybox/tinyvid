@@ -1,5 +1,5 @@
 # Sum what each input file adds to the program, from a GNU ld map file:
-#   awk -f tools/mapsize.awk xvidplay.map
+#   awk -f tools/mapsize.awk aviplay.map
 # Counts code, read-only data and data (not .bss, which takes no file space).
 /^Linker script and memory map/ { on = 1; next }
 !on { next }

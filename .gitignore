@@ -1,7 +1,9 @@
 /build/
-/xvidplay
-/xvidplay-sim
+/aviplay
+/aviplay-sim
 /test/clips/
 *.o
 test/xkey
 test/trace.txt
+test/fakewm
+test/wm.txt
