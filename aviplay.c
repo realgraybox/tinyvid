@@ -1232,6 +1232,12 @@ static void osd_show(int kind, const char *text, double seconds)
 
 static void osd_erase(void)
 {
+    /* The window may have shrunk since those rows were drawn: stay inside
+     * the current picture. */
+    if (O.y1 > X.wh)
+        O.y1 = X.wh;
+    if (O.y0 < 0)
+        O.y0 = 0;
     if (O.y1 > O.y0)
         memset(X.disp + (size_t)O.y0 * X.ww * X.pb, 0,
                (size_t)(O.y1 - O.y0) * X.ww * X.pb);

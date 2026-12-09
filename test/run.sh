@@ -76,3 +76,24 @@ sleep 1; echo "window $(test/xkey geom)"; test/xkey key f; sleep 0.5
 echo "fullscreen $(test/xkey geom)"; test/xkey key Escape; sleep 0.5
 echo "back $(test/xkey geom)"; test/xkey key q; wait $PLAYER
 kill $WM; cat test/wm.txt
+
+echo "== resizing with help / messages on screen, under AddressSanitizer"
+if [ -f $C/r404.avi ] || ffmpeg -v error -y -f lavfi -i "testsrc2=size=404x304:rate=25" \
+    -f lavfi -i "sine=frequency=440:sample_rate=48000" -t 20 -c:v libxvid -vtag XVID \
+    -c:a libmp3lame -ac 2 $C/r404.avi; then
+    rm -f aviplay-sim
+    make -s aviplay-sim CFLAGS="-fsanitize=address -fno-omit-frame-pointer -g" \
+        LDFLAGS="-fsanitize=address"
+    ./aviplay-sim -s 5 $C/r404.avi 2>test/trace.txt &
+    PLAYER=$!
+    sleep 1.5
+    for k in h minus o space; do
+        test/xkey key $k
+        for i in 1 2 3; do
+            test/xkey resize 1000 700; sleep 0.15; test/xkey resize 200 120; sleep 0.15
+        done
+    done
+    test/xkey key q; wait $PLAYER
+    echo "AddressSanitizer errors: $(grep -c 'ERROR: AddressSanitizer' test/trace.txt)"
+    rm -f aviplay-sim               # next run: normal build again
+fi
