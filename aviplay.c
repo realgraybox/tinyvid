@@ -554,7 +554,10 @@ static struct {
     Atom     wm_delete, net_wm_state, net_fullscreen, utf8, net_wm_name,
              net_wm_icon_name;
 
-    int      ww, wh;                /* window size */
+    int      ww, wh;                /* window size, = the picture's size */
+    int      cfg_w, cfg_h;          /* size from the last ConfigureNotify; it
+                                       becomes ww, wh in x_resize(), together
+                                       with the new picture, never before */
     uint8_t *disp;                  /* window-sized picture */
     XImage  *img;
     int      rx, ry, rw, rh;        /* where the video goes in the window */
@@ -571,6 +574,7 @@ static struct {
     int      save_x, save_y, save_w, save_h;   /* window before fullscreen */
     Cursor   blank;
     int      cursor_hidden;
+    int      cursor_show;           /* wanted: 1 shown, 0 hidden */
     double   last_motion;
 
     /* At most one picture is on its way to the server. After it we send a
@@ -752,6 +756,21 @@ static void x_set_title(const char *path)
                     (unsigned char *)u + 0, k - 10 > 0 ? k - 10 : k);  /* without " - aviplay" */
 }
 
+/* An X error is reported, not fatal: Xlib's default handler would end the
+ * program, which is too much for a player. (A lost connection still ends it.) */
+static int x_error(Display *d, XErrorEvent *e)
+{
+    static int count;
+    char msg[160];
+
+    if (count++ < 5) {
+        XGetErrorText(d, e->error_code, msg, sizeof(msg));
+        fprintf(stderr, "aviplay: X error: %s (request %d.%d)\n", msg,
+                e->request_code, e->minor_code);
+    }
+    return 0;
+}
+
 /* Open the display and find out its pixel format. */
 static int x_init(void)
 {
@@ -763,6 +782,7 @@ static int x_init(void)
         fprintf(stderr, "aviplay: cannot open X display\n");
         return -1;
     }
+    XSetErrorHandler(x_error);
     X.scr = DefaultScreen(X.dpy);
     X.vis = DefaultVisual(X.dpy, X.scr);
     X.depth = DefaultDepth(X.dpy, X.scr);
@@ -858,13 +878,21 @@ static void x_open(int w, int h, int fullscreen)
     X.blank = XCreatePixmapCursor(X.dpy, pm, pm, &c, &c, 0, 0);
     XFreePixmap(X.dpy, pm);
     X.last_motion = now_s();
+    X.cursor_show = 1;
 
     XMapWindow(X.dpy, X.win);
 }
 
+static int x_writable(void);
+
+/* Show or hide the pointer. Like every request that isn't urgent, it waits
+ * while the X connection is full (a picture strip still with a frozen
+ * server): Xlib would block on any write until the server reads again.
+ * timers() tries again. */
 static void x_show_cursor(int show)
 {
-    if (show == !X.cursor_hidden)
+    X.cursor_show = show;
+    if (show == !X.cursor_hidden || !x_writable())
         return;
     if (show)
         XUndefineCursor(X.dpy, X.win);
@@ -874,12 +902,15 @@ static void x_show_cursor(int show)
 }
 
 #ifdef WITH_XSHM
-static int shm_failed;
+static int shm_failed, shm_major;
+static int (*shm_old_handler)(Display *, XErrorEvent *);
 static int shm_error(Display *d, XErrorEvent *e)
 {
-    (void)d; (void)e;
-    shm_failed = 1;
-    return 0;
+    if (e->request_code == shm_major && e->minor_code == 1) {  /* ShmAttach */
+        shm_failed = 1;             /* e.g. a display on another machine */
+        return 0;
+    }
+    return shm_old_handler(d, e);   /* not ours: the usual handling */
 }
 
 static void shm_free(void)
@@ -914,7 +945,12 @@ static int shm_create(void)
     }
     X.shminfo.readOnly = True;
     shm_failed = 0;
-    old = XSetErrorHandler(shm_error);
+    {
+        int ev, err;
+        XQueryExtension(X.dpy, "MIT-SHM", &shm_major, &ev, &err);
+    }
+    XSync(X.dpy, False);            /* earlier requests' errors: not ours */
+    old = shm_old_handler = XSetErrorHandler(shm_error);
     XShmAttach(X.dpy, &X.shminfo);
     XSync(X.dpy, False);
     XSetErrorHandler(old);
@@ -2242,11 +2278,12 @@ static void handle_events(void)
                 P.need_put = 1;
             break;
         case ConfigureNotify:
-            if (ev.xconfigure.width != X.ww || ev.xconfigure.height != X.wh) {
-                X.ww = ev.xconfigure.width;
-                X.wh = ev.xconfigure.height;
-                resized = 1;
-            }
+            /* Only note it: a picture may still be sent before the loop
+             * ends (a marker coming in the same batch), and it must have
+             * the size of the image it is sent from. */
+            X.cfg_w = ev.xconfigure.width;
+            X.cfg_h = ev.xconfigure.height;
+            resized = X.cfg_w != X.ww || X.cfg_h != X.wh;
             break;
         case ClientMessage:
             if ((Atom)ev.xclient.data.l[0] == X.wm_delete) {
@@ -2283,7 +2320,9 @@ static void handle_events(void)
         }
     }
     /* many resize/expose events in a row cost one repaint */
-    if (resized) {
+    if (resized && X.cfg_w > 0 && X.cfg_h > 0) {
+        X.ww = X.cfg_w;
+        X.wh = X.cfg_h;
         x_resize();
         X.dirty = 1;
         P.need_put = 1;
@@ -2322,13 +2361,13 @@ static double timers(void)
             wait = 0.1;
         }
     }
-    if (!X.cursor_hidden) {
-        if (t - X.last_motion > 2.0)
-            x_show_cursor(0);
-        else
-            wait = 0.25;
-    }
-    if (!P.paused && t - P.last_ss > 30) {
+    if (X.cursor_show && t - X.last_motion > 2.0)
+        x_show_cursor(0);
+    else if (X.cursor_show != !X.cursor_hidden)
+        x_show_cursor(X.cursor_show);           /* it waited for room */
+    if (X.cursor_show || X.cursor_show != !X.cursor_hidden)
+        wait = 0.25;
+    if (!P.paused && t - P.last_ss > 30 && x_writable()) {
         XResetScreenSaver(X.dpy);   /* no blanking while a film plays */
         P.last_ss = t;
     }

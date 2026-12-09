@@ -2,6 +2,11 @@
  * xkey - send a key press, a click or a resize to the aviplay window.
  *   xkey key space | xkey click X | xkey resize W H | xkey grab MS [TIMES]
  *   xkey geom   (prints the window size)
+ *   xkey grabresize W H MS: freeze the server, resize the window, wait MS,
+ *   release: the player then gets the resize together with other events
+ *   xkey racesize W H: with the server frozen (a picture in flight, the next
+ *   one waiting), deliver a resize and the player's "picture done" marker
+ *   in one batch: the order a window manager can produce
  * grab: freeze the X server for MS milliseconds (TIMES times, 50 ms apart),
  * as some window managers do while a window is dragged.
  * Build: cc -o xkey test/xkey.c -lX11
@@ -75,6 +80,32 @@ int main(int argc, char **argv)
         ev.xbutton.button = Button1;
         ev.xbutton.x = atoi(argv[2]);
         XSendEvent(d, w, True, ButtonPressMask, &ev);
+    } else if (!strcmp(argv[1], "grabresize") && argc > 4) {
+        XGrabServer(d);
+        XResizeWindow(d, w, (unsigned)atoi(argv[2]), (unsigned)atoi(argv[3]));
+        XSync(d, False);
+        usleep((useconds_t)atoi(argv[4]) * 1000);
+        XUngrabServer(d);
+    } else if (!strcmp(argv[1], "racesize") && argc > 3) {
+        XEvent c, m;
+        XGrabServer(d);
+        XSync(d, False);
+        usleep(150000);             /* the player presents meanwhile */
+        memset(&c, 0, sizeof(c));
+        c.xconfigure.type = ConfigureNotify;
+        c.xconfigure.event = c.xconfigure.window = w;
+        c.xconfigure.width = atoi(argv[2]);
+        c.xconfigure.height = atoi(argv[3]);
+        memset(&m, 0, sizeof(m));
+        m.xproperty.type = PropertyNotify;
+        m.xproperty.window = w;
+        m.xproperty.atom = XInternAtom(d, "_AVIPLAY_FENCE", False);
+        XSendEvent(d, w, False, StructureNotifyMask, &c);
+        XSendEvent(d, w, False, PropertyChangeMask, &m);
+        XSync(d, False);
+        usleep(100000);
+        XResizeWindow(d, w, (unsigned)atoi(argv[2]), (unsigned)atoi(argv[3]));
+        XUngrabServer(d);
     } else if (!strcmp(argv[1], "geom")) {
         XWindowAttributes a;
         XGetWindowAttributes(d, w, &a);
