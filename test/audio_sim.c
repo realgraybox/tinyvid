@@ -19,7 +19,8 @@
 static int rate, open_, mode, frag = 1024, bufcap;
 static double drift, last;
 static double written, played;      /* frames */
-static int underruns, starving, peak;
+static int underruns, starving, peak, win_peak, last_peak, win_frames;
+static int clicks, prev_l;  /* sample jumps far beyond the signal's own */
 
 static double now(void)
 {
@@ -54,7 +55,8 @@ int audio_init_backend(enum audio_backend b, int r, int ch)
     drift = (e = getenv("SIM_DRIFT")) ? atof(e) : 0;
     bufcap = (int)((double)rate * ((e = getenv("SIM_BUF")) ? atof(e) : 500) / 1000);
     written = played = 0;
-    underruns = starving = peak = 0;
+    underruns = starving = peak = win_peak = last_peak = win_frames = 0;
+    clicks = prev_l = 0;
     last = now();
     open_ = 1;
     return 0;
@@ -66,8 +68,20 @@ int audio_write(const int16_t *pcm, int frames)
 {
     int k;
     if (!open_) return -1;
-    for (k = 0; k < 2 * frames; k++)
+    for (k = 0; k < 2 * frames; k++) {
         if (pcm[k] > peak) peak = pcm[k];
+        if (pcm[k] > win_peak) win_peak = pcm[k];
+    }
+    for (k = 0; k < frames; k++) {      /* left channel: a step > 3000 */
+        int d = pcm[2 * k] - prev_l;
+        if (d > 3000 || d < -3000) clicks++;
+        prev_l = pcm[2 * k];
+    }
+    win_frames += frames;
+    if (win_frames >= rate / 2) {       /* peak of the last half second */
+        last_peak = win_peak;
+        win_peak = win_frames = 0;
+    }
     for (;;) {
         advance();
         if (written - played + frames <= bufcap) break;
@@ -98,7 +112,8 @@ int audio_fragment_frames(void) { return mode == 1 ? frag : 0; }
 static void report(void)
 {
     if (open_)
-        fprintf(stderr, "SIM underruns=%d peak=%d\n", underruns, peak);
+        fprintf(stderr, "SIM underruns=%d peak=%d last=%d clicks=%d\n",
+                underruns, peak, last_peak, clicks);
     open_ = 0;
 }
 void audio_close(void) { report(); }
