@@ -1,6 +1,8 @@
 /build/
 /aviplay
 /aviplay-sim
+/mpegplay
+/mpegplay-sim
 /tests/clips/
 *.o
 tests/xkey

@@ -1,28 +1,34 @@
-# aviplay - small AVI player (Xvid/DivX 4/5 + MP3/PCM, X11)
+# tinyvid - small video players for X11
 #
-#   make                      native build (dynamic, unless the toolchain is
-#                             i386/uclibc, which links static by default)
+#   aviplay   AVI: Xvid/DivX 4/5, MJPEG; MP3, MP2, PCM
+#   mpegplay  MPEG-1/2 program streams (.mpg, .vob, VCD .dat); MP2, AC3, LPCM
+#
+#   make                      both players, native build (dynamic, unless the
+#                             toolchain is i386/uclibc: static by default)
+#   make aviplay | mpegplay   one of them
 #   make STATIC=1             static build
 #   make CC=i386-linux-uclibc-gcc
 #   make MJPEG=1              also play Motion-JPEG AVIs (stb_image, ~+30 KB)
-#   make MP2=1                also play MPEG-1/2 Layer I/II audio
+#   make MP2=1                aviplay: also MPEG-1/2 Layer I/II sound
+#                             (mpegplay always has it)
 #   make SMALL_FONTS=1        on-screen text from the 6x13 font only (~17 KB
 #                             smaller; large screens get it scaled up)
 #   make XSHM=1               MIT-SHM pictures (needs libXext): pictures cost
 #                             the X connection almost nothing
 #   make AUDIO="oss"          audio backends: any of pulse oss tinyalsa
 #   make DEBUG=1              debug output, no stripping
-#   make sizes                what each part adds to the program
+#   make sizes                what each part adds to each player
 #
-# Xvid is compiled from third_party/xvidcore (unpacked upstream 1.3.7, unmodified) with
-# the same compiler and flags; no ./configure run is needed.
+# The bundled libraries (third_party/: xvidcore 1.3.7, libmpeg2 0.5.1, liba52
+# 0.8.0, unpacked and unmodified) are compiled by this Makefile with the same
+# compiler and flags; their configure scripts are not used.
 
 CC      ?= gcc
 AR      ?= ar
 PREFIX  ?= /usr/local
 BINDIR  ?= $(PREFIX)/bin
 
-TARGET   = aviplay
+PLAYERS  = aviplay mpegplay
 O        = build
 
 MJPEG   ?= 0
@@ -66,10 +72,10 @@ WARN     = -Wall -Wextra -Wno-unused-parameter
 
 CPPFLAGS += -I./third_party/xvidcore/src -I./audio -I./video -I./third_party/xbmfont -I./third_party
 CPPFLAGS += $(foreach b,$(AUDIO),-DAUDIO_HAVE_$(shell echo $(b) | tr a-z A-Z))
-# About 500 ms of sound is kept queued (AUDIO_TARGET_MS in aviplay.c) so a
+# About 500 ms of sound is kept queued (AUDIO_TARGET_MS in video/player.c) so a
 # busy desktop can't starve it; the device buffers must hold more than that:
 # Pulse 750 ms, OSS 32 fragments of 4 KB (680 ms at 48 kHz stereo).
-CPPFLAGS += -DAUDIO_PULSE_APP_NAME='"aviplay"' -DAUDIO_PULSE_LATENCY_MS=750 -DAUDIO_PULSE_PERIOD_MS=25
+CPPFLAGS += -DAUDIO_PULSE_APP_NAME='"tinyvid"' -DAUDIO_PULSE_LATENCY_MS=750 -DAUDIO_PULSE_PERIOD_MS=25
 CPPFLAGS += -DAUDIO_OSS_FRAGMENT=0x0020000C
 ifeq ($(MJPEG),1)
     CPPFLAGS += -DWITH_MJPEG
@@ -109,15 +115,26 @@ ifneq ($(filter tinyalsa,$(AUDIO)),)
 endif
 # the part all players share: window, on-screen text, keys, sound output
 PLAYER_OBJS = $(O)/video/player.o $(patsubst audio/%.c,$(O)/audio/%.o,$(AUDIO_SRCS))
-APP_OBJS = $(O)/aviplay.o $(PLAYER_OBJS)
+
+# libmpeg2 (video and its RGB conversion) and liba52, plain C
+MPEG2_DIR  = third_party/libmpeg2-0.5.1
+A52_DIR    = third_party/a52dec-0.8.0
+MPEG2_SRCS = alloc cpu_accel cpu_state decode header idct motion_comp slice convert/rgb
+A52_SRCS   = bit_allocate bitstream downmix imdct parse
+MPEG2_LIB  = $(O)/libmpeg2.a
+A52_LIB    = $(O)/liba52.a
+MPEG_INC   = -I./$(MPEG2_DIR)/include -I./$(A52_DIR)/include
 
 # ---------------------------------------------------------------- rules
 .PHONY: all clean install uninstall size sizes
 
-all: $(TARGET)
+all: $(PLAYERS)
 
-$(TARGET): $(APP_OBJS) $(XVID_LIB)
-	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $(APP_OBJS) $(XVID_LIB) $(LDLIBS)
+aviplay: $(O)/aviplay.o $(PLAYER_OBJS) $(XVID_LIB)
+	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $^ $(LDLIBS)
+
+mpegplay: $(O)/mpegplay.o $(PLAYER_OBJS) $(MPEG2_LIB) $(A52_LIB)
+	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 $(O)/video/player.o: video/player.c video/player.h audio/audio.h third_party/xbmfont/xbmfont.h Makefile
 	@mkdir -p $(dir $@)
@@ -125,6 +142,28 @@ $(O)/video/player.o: video/player.c video/player.h audio/audio.h third_party/xbm
 
 $(O)/aviplay.o: aviplay.c video/player.h third_party/minimp3.h third_party/stb_image.h Makefile | $(O)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
+
+$(O)/mpegplay.o: mpegplay.c video/player.h third_party/minimp3.h Makefile | $(O)
+	$(CC) $(CPPFLAGS) $(MPEG_INC) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
+
+# libmpeg2 and liba52 with their own defaults; config.h from third_party/config
+$(O)/mpeg2/%.o: $(MPEG2_DIR)/libmpeg2/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE) $(CFLAGS) -std=gnu99 -I./third_party/config/libmpeg2 \
+		-I./$(MPEG2_DIR)/include -I./$(MPEG2_DIR)/libmpeg2 -c -o $@ $<
+
+$(O)/a52/%.o: $(A52_DIR)/liba52/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE) $(CFLAGS) -std=gnu99 -I./third_party/config/liba52 \
+		-I./$(A52_DIR)/include -I./$(A52_DIR)/liba52 -c -o $@ $<
+
+$(MPEG2_LIB): $(patsubst %,$(O)/mpeg2/%.o,$(MPEG2_SRCS))
+	rm -f $@
+	$(AR) rcs $@ $^
+
+$(A52_LIB): $(patsubst %,$(O)/a52/%.o,$(A52_SRCS))
+	rm -f $@
+	$(AR) rcs $@ $^
 
 $(O)/audio/%.o: audio/%.c audio/audio.h Makefile
 	@mkdir -p $(dir $@)
@@ -143,26 +182,30 @@ $(O):
 	mkdir -p $@
 
 sizes:
-	rm -f $(TARGET)
-	$(MAKE) MAP=$(O)/$(TARGET).map $(TARGET)
-	awk -f tools/mapsize.awk $(O)/$(TARGET).map
-	@ls -l $(TARGET)
+	@for p in $(PLAYERS); do \
+		rm -f $$p; $(MAKE) -s MAP=$(O)/$$p.map $$p; \
+		echo "== $$p"; awk -f tools/mapsize.awk $(O)/$$p.map; ls -l $$p; \
+	done
 
-size: $(TARGET)
-	@size $(TARGET) 2>/dev/null || true
-	@ls -l $(TARGET)
+size: $(PLAYERS)
+	@size $(PLAYERS) 2>/dev/null || true
+	@ls -l $(PLAYERS)
 
 clean:
-	rm -rf $(O) $(TARGET) aviplay-sim
+	rm -rf $(O) $(PLAYERS) aviplay-sim mpegplay-sim
 
-install: $(TARGET)
+install: $(PLAYERS)
 	install -d $(DESTDIR)$(BINDIR)
-	install -m 755 $(TARGET) $(DESTDIR)$(BINDIR)/
+	install -m 755 $(PLAYERS) $(DESTDIR)$(BINDIR)/
 
 uninstall:
-	rm -f $(DESTDIR)$(BINDIR)/$(TARGET)
+	cd $(DESTDIR)$(BINDIR) && rm -f $(PLAYERS)
 
 # Test build: simulated sound device + trace output (see tests/run.sh).
 aviplay-sim: aviplay.c video/player.c video/player.h tests/audio_sim.c $(XVID_LIB)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DTINYVID_TRACE -o $@ \
 		aviplay.c video/player.c tests/audio_sim.c $(XVID_LIB) $(LDBASE) $(LDFLAGS) $(LDLIBS)
+
+mpegplay-sim: mpegplay.c video/player.c video/player.h tests/audio_sim.c $(MPEG2_LIB) $(A52_LIB)
+	$(CC) $(CPPFLAGS) $(MPEG_INC) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DTINYVID_TRACE -o $@ \
+		mpegplay.c video/player.c tests/audio_sim.c $(MPEG2_LIB) $(A52_LIB) $(LDBASE) $(LDFLAGS) $(LDLIBS)

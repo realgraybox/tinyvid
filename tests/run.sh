@@ -21,9 +21,10 @@
 #
 # A/V sync and control tests without a sound card or a screen.
 # Needs: Xvfb, ffmpeg (with libxvid and libmp3lame), python3.
+# aviplay first, then mpegplay.
 # Run from the top directory: sh tests/run.sh
 set -e
-make -s aviplay-sim
+make -s aviplay-sim mpegplay-sim
 cc -o tests/xkey tests/xkey.c -lX11
 cc -o tests/fakewm tests/fakewm.c -lX11
 C=tests/clips
@@ -127,3 +128,74 @@ if [ -f $C/r404.avi ] || ffmpeg -v error -y -f lavfi -i "testsrc2=size=404x304:r
     done
     rm -rf aviplay-sim build-asan   # next run: normal build again
 fi
+
+echo "== aviplay: two files of different sizes in a row, under AddressSanitizer"
+[ -f $C/pal169.avi ] || ffmpeg -v error -y -f lavfi -i "testsrc2=size=720x576:rate=25" \
+    -f lavfi -i "sine=frequency=440:sample_rate=48000" -t 4 -c:v libxvid -aspect 16:9 \
+    -vtag XVID -c:a libmp3lame $C/pal169.avi
+make -s O=build-asan aviplay-sim CFLAGS="-fsanitize=address -fno-omit-frame-pointer -g" \
+    LDFLAGS="-fsanitize=address"
+./aviplay-sim -s 17 $C/r404.avi $C/pal169.avi $C/r404.avi 2>tests/trace.txt || true
+grep -v TRACE tests/trace.txt | grep -v SIM
+echo "AddressSanitizer errors: $(grep -c 'ERROR: AddressSanitizer' tests/trace.txt)"
+rm -rf aviplay-sim build-asan
+
+# ---------------------------------------------------------------- mpegplay
+M=tests/clips
+SRC="-f lavfi -i testsrc2=size=720x576:rate=25 -f lavfi -i sine=frequency=1000:sample_rate=48000:beep_factor=4"
+[ -f $M/vcd.mpg ] || ffmpeg -v error -y $SRC -t 30 -target pal-vcd $M/vcd.mpg
+[ -f $M/dvd_ac3.mpg ] || ffmpeg -v error -y $SRC -t 30 -target pal-dvd $M/dvd_ac3.mpg
+[ -f $M/dvd_lpcm.vob ] || ffmpeg -v quiet -y $SRC -t 20 -c:v mpeg2video -b:v 4M -g 15 -bf 2 \
+    -c:a pcm_s16be -ar 48000 -ac 2 -f vob $M/dvd_lpcm.vob
+[ -f $M/ntsc169_mp2.mpg ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=720x480:rate=30000/1001 \
+    -f lavfi -i sine=frequency=700:sample_rate=44100 -t 20 -c:v mpeg2video -b:v 3M -g 18 \
+    -bf 2 -aspect 16:9 -c:a mp2 -b:a 192k -f mpeg $M/ntsc169_mp2.mpg
+[ -f $M/longgop.mpg ] || ffmpeg -v error -y $SRC -t 40 -c:v mpeg2video -b:v 3M -g 250 -bf 2 \
+    -c:a mp2 -f mpeg $M/longgop.mpg
+[ -f $M/vcd.dat ] || python3 -c "
+# VCD .dat: RIFF CDXA around 2352-byte mode 2 form 2 sectors
+import struct
+d = open('$M/vcd.mpg', 'rb').read()
+head = b'\\x00' + b'\\xff' * 10 + b'\\x00' + bytes([0, 2, 0, 2]) + bytes([1, 1, 0x64, 0x80]) * 2
+data = b''.join(head + d[i:i + 2324].ljust(2324, b'\\0') + b'\\0' * 4 for i in range(0, len(d), 2324))
+riff = b'CDXA' + b'fmt ' + struct.pack('<I', 16) + b'\\0' * 16 + b'data' + struct.pack('<I', len(data)) + data
+open('$M/vcd.dat', 'wb').write(b'RIFF' + struct.pack('<I', len(riff)) + riff)"
+
+mplay() {  # mplay <seconds> <file> [env...]
+    t=$1; f=$2; shift 2
+    echo "== mpegplay $f $*"
+    timeout $t env "$@" ./mpegplay-sim $OPTS $M/$f 2>tests/trace.txt || true
+    grep -v TRACE tests/trace.txt | grep -v SIM
+    python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0 frames 0'
+}
+make -s mpegplay-sim
+OPTS="-s 2" mplay 8 vcd.mpg
+OPTS="-s 2" mplay 8 vcd.dat
+OPTS="-s 2" mplay 8 dvd_ac3.mpg
+OPTS="-s 2" mplay 8 dvd_lpcm.vob
+OPTS="-s 2" mplay 8 ntsc169_mp2.mpg
+OPTS="-s 2" mplay 8 dvd_ac3.mpg SIM_MODE=oss SIM_FRAG=6144 SIM_WHOLE=1 SIM_BUF=256
+
+echo "== mpegplay: jumps with key frames 10 s apart"
+./mpegplay-sim -s 17 $M/longgop.mpg 2>tests/trace.txt &
+PLAYER=$!
+sleep 2; tests/xkey key Right; sleep 1.5; tests/xkey key Left; sleep 1.5; tests/xkey key Left
+sleep 1.5; tests/xkey key q; wait $PLAYER
+grep 'TRACE seek' tests/trace.txt; python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
+
+echo "== mpegplay: controls, two files, under AddressSanitizer"
+rm -f mpegplay-sim
+make -s O=build-asan mpegplay-sim CFLAGS="-fsanitize=address -fno-omit-frame-pointer -g" \
+    LDFLAGS="-fsanitize=address"
+./mpegplay-sim -s 5 $M/dvd_ac3.mpg $M/vcd.dat 2>tests/trace.txt &
+PLAYER=$!
+sleep 1.5; tests/xkey key Right; sleep 1.2; tests/xkey key Left; sleep 1.2; tests/xkey click 540
+sleep 1.5; tests/xkey key space; tests/xkey key period; tests/xkey key period; tests/xkey key h
+for i in 1 2 3; do tests/xkey resize 1000 700; sleep 0.15; tests/xkey resize 200 120; sleep 0.15; done
+tests/xkey key h; tests/xkey key space; sleep 0.5; tests/xkey key n; sleep 2
+echo "second file: window $(tests/xkey geom)"; tests/xkey key Right; sleep 1.5; tests/xkey key q
+wait $PLAYER
+grep -v 'TRACE pts' tests/trace.txt | grep -v SIM
+python3 tests/analyse.py tests/trace.txt | grep '^seg [1-9]'
+echo "AddressSanitizer errors: $(grep -c 'ERROR: AddressSanitizer' tests/trace.txt)"
+rm -rf mpegplay-sim build-asan

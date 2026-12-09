@@ -10,78 +10,65 @@ static binaries as well as with a current glibc.
 
     aviplay     AVI: Xvid, DivX 4/5 (MPEG-4 ASP), Motion-JPEG;
                 MP3, MP2, PCM sound
-    mpegplay    (next) MPEG program streams: .mpg, .vob, VCD .dat with
-                MPEG-1 or MPEG-2 video; MP2, AC3 and LPCM sound
+    mpegplay    MPEG program streams: .mpg, .vob, VCD .dat with MPEG-1 or
+                MPEG-2 video; MPEG audio, AC3 and LPCM sound
 
 All players share the same window and keys: fullscreen, pause, frame step,
-jumps by key or click, volume, mute, on-screen time and help (`h`), several
-files in a row.
+exact jumps by key or click, volume, mute, on-screen time and help (`h`),
+several files in a row.
 
 ## Roadmap
 
 | Player | Plays | Decoders | State |
 |---|---|---|---|
 | aviplay | AVI with MPEG-4 ASP or MJPEG video | xvidcore, minimp3, stb_image | done |
-| mpegplay | MPEG-1/2 program streams (.mpg, .vob, .dat) | libmpeg2, minimp3, liba52 | next |
+| mpegplay | MPEG-1/2 program streams (.mpg, .vob, .dat) | libmpeg2, liba52, minimp3 | done |
 | ogvplay | Ogg Theora + Vorbis (.ogv) | libtheora, stb_vorbis | maybe later |
 
-The window, on-screen text, keys, sound output and clock are shared by all
-players (`video/player.c`); a player only reads its files and decodes them.
-Next steps after mpegplay: `tinyvid.sh` (plays a file with the right
-player) and, as in tinyplay, an optional single binary with all players.
+Next: `tinyvid.sh` (plays a file with the right player) and, as in
+tinyplay, an optional single binary with all players.
 
 Not planned: MPEG-TS (.ts), H.264/AAC (.mp4, .mkv), DivX 3 (MS-MPEG4).
 ffmpeg converts such files to AVI or MPEG that these players play, e.g.
 
     ffmpeg -i in.ogv -c:v libxvid -q:v 3 -vtag XVID -c:a libmp3lame -b:a 192k out.avi
 
-## aviplay
+## Building
 
-A small AVI player built on xvidcore. Plays the kind of AVI files that used
-to be everywhere:
-
-| | |
-|---|---|
-| video | MPEG-4 ASP: Xvid, DivX 4/5, FMP4 (B-frames and packed bitstreams too) |
-| | Motion-JPEG with `make MJPEG=1` |
-| audio | MP3 (CBR and VBR), uncompressed PCM 8/16 bit mono/stereo |
-| | MPEG-1/2 Layer I/II with `make MP2=1` |
-| display | 24/32-bit TrueColor, 16-bit (RGB565/555) |
-
-Not supported: DivX 3 / MS-MPEG4 (`DIV3`, `MP43`, ...), which is a different
-codec from MPEG-4 ASP and refused with a message, and OpenDML files beyond
-their first 1 GB part.
-
-### Building
-
-    make                    # native build
+    make                    # both players, native build
+    make aviplay            # or one of them
     make STATIC=1           # static build
     make CC=i386-linux-uclibc-gcc     # i386 / uclibc toolchains link static by default
-    make MJPEG=1 MP2=1      # optional decoders
+    make MJPEG=1 MP2=1      # aviplay: Motion-JPEG and MPEG layer I/II sound
     make XSHM=1             # MIT-SHM pictures (needs libXext), see below
     make SMALL_FONTS=1      # on-screen text from the small font only (~16 KB less)
     make AUDIO="oss"        # choose sound backends: pulse oss tinyalsa
     make DEBUG=1
-    make sizes              # what each library/object adds to the program
+    make sizes              # what each library/object adds to each player
+    make install PREFIX=/usr/local
 
 `CFLAGS` and `LDFLAGS` given to make are added to the build; they don't
 replace `-Os`, the `-ffunction-sections`/`--gc-sections` that drop unused
-code, or `-static`.
+code, or `-static`. mpegplay reads files over 2 GB on 32-bit systems too;
+a C library without large file support needs `make CFLAGS=-DNO_LFS`.
 
-Needs only a C compiler (gcc 3.4 or newer) and Xlib. The Xvid decoder is
-compiled from `third_party/xvidcore/` (unmodified upstream 1.3.7) by this Makefile with the
-same compiler and flags; its `configure` script is not used. Plain C, no
-assembly, so the same tree builds for 32- and 64-bit. Unused code (the Xvid
-encoder, unused audio paths) is dropped by `--gc-sections`.
+Needs only a C compiler (gcc 3.4 or newer) and Xlib. The decoders are
+compiled from `third_party/` (unmodified upstream Xvid 1.3.7, libmpeg2
+0.5.1 and liba52 0.8.0) by this Makefile with the same compiler and flags;
+their `configure` scripts are not used (small `config.h` files in
+`third_party/config/` take their place). Plain C, no assembly, so the same
+tree builds for 32- and 64-bit. Unused code (the Xvid encoder, unused audio
+paths) is dropped by `--gc-sections`.
 
-Sizes (x86-64, gcc 13, `-Os`, stripped): 306 KB dynamic, 290 KB with
-`SMALL_FONTS=1`, 318 KB with MJPEG, MP2 and XSHM. `make sizes` (or
-`make MAP=file.map` and `awk -f tools/mapsize.awk file.map`) shows where the
-bytes of your own build come from.
+Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 306 KB (290 KB with
+`SMALL_FONTS=1`, 326 KB with MJPEG, MP2 and XSHM), mpegplay 200 KB. `make sizes`
+(or `make MAP=file.map` and `awk -f tools/mapsize.awk file.map`) shows where
+the bytes of your own build come from.
 
-### Using
+## Using
 
-    aviplay [-f] [-m] [-n] [-s seconds] [-v volume] file.avi ...
+    aviplay  [-f] [-m] [-n] [-s seconds] [-v volume] file.avi ...
+    mpegplay [-f] [-m] [-n] [-s seconds] [-v volume] file.mpg ...
 
     -f     fullscreen
     -m     start muted
@@ -115,19 +102,59 @@ skipped with a message.
 
 Jumps, pause, volume and mute show a short message with the time or volume
 and a bar; each file shows its name for a few seconds. The window can be
-resized freely; the picture keeps its aspect ratio, taken from the stream
-(the pixel aspect in an MPEG-4 header) or the AVI `vprp` header, so
+resized freely; the picture keeps its aspect ratio, taken from the file, so
 anamorphic 16:9 files are shown wide. The mouse pointer hides after two
 seconds without movement, and the screen saver is held off while a film
 plays (not while it is paused). The window has its own icon; for window
-rules its WM_CLASS is `aviplay` / `Tinyvid` (the class is the same for all
-tinyvid players). The title is the file name.
+rules its WM_CLASS is the player's name / `Tinyvid` (the class is the same
+for all tinyvid players). The title is the file name.
 
-### How it works
+## aviplay
 
-- **Index.** Audio and video are read through the AVI index (`idx1`), each at
-  its own pace. Without an index, the `movi` list is scanned when the file is
-  opened.
+| | |
+|---|---|
+| video | MPEG-4 ASP: Xvid, DivX 4/5, FMP4 (B-frames and packed bitstreams too) |
+| | Motion-JPEG with `make MJPEG=1` |
+| sound | MP3 (CBR and VBR), uncompressed PCM 8/16 bit mono/stereo |
+| | MPEG-1/2 Layer I/II with `make MP2=1` |
+
+Not supported: DivX 3 / MS-MPEG4 (`DIV3`, `MP43`, ...), which is a different
+codec from MPEG-4 ASP and refused with a message, and OpenDML files beyond
+their first 1 GB part.
+
+Audio and video are read through the AVI index (`idx1`), each at its own
+pace; without an index, the `movi` list is scanned when the file is opened.
+The picture's aspect comes from the MPEG-4 stream (its pixel aspect) or
+the AVI `vprp` header.
+
+## mpegplay
+
+| | |
+|---|---|
+| files | MPEG-1 and MPEG-2 program streams: .mpg, .mpeg, .vob; VCD .dat (RIFF CDXA) |
+| video | MPEG-1, MPEG-2 (libmpeg2) |
+| sound | MPEG audio layer I/II/III (minimp3), AC3 (liba52, mixed down to stereo), DVD LPCM 16 bit |
+
+The first video stream plays, with the first sound stream in this order:
+MPEG audio, AC3, LPCM. Not supported: MPEG transport streams (.ts), DTS and
+20/24-bit LPCM sound (the film then plays without sound), subtitles,
+interlaced pictures are shown as they are (no deinterlacing).
+
+The file is read by two cursors, one for the picture stream and one for the
+sound stream, each at its own pace; times come from the packets' time
+stamps. Program streams have no index, so a jump finds its place by
+bisection over the time stamps, starts at a key frame (I picture) before
+the target (further back if key frames are far apart) and decodes up to it:
+jumps are as exact as in aviplay. The length is read from the time stamps
+at the end of the file. A VCD .dat file's 2352-byte CD sectors are taken
+apart as the file is read.
+
+## How it works
+
+The window, picture, on-screen text, keys, sound output and clock are shared
+by all players (`video/player.c`); a player only reads its files and
+decodes them (`video/player.h` says how).
+
 - **Clock.** The sound card is the master clock: the time heard now is what was
   written minus what is still queued (`audio_queued_frames()`). A picture is
   shown when its time comes; pictures that are more than two frames late are
@@ -138,8 +165,8 @@ tinyvid players). The title is the file name.
   whole fragments (128 ms on some ALSA OSS emulations). Pause,
   mute and jumps throw the queue away, so its length doesn't slow them.
 - **Jumps** go to the key frame before the target and decode silently up to the
-  exact frame, so a jump lands where asked even with 10-second key frame
-  distances (that costs up to ~0.2 s of decoding at 720x304).
+  exact frame, so a jump lands where asked even with key frames 10 seconds
+  apart (that costs up to ~0.2 s of decoding at 720x304).
 - **Pause and mute** throw away the queued sound and restart it at the exact
   sample that was being heard, so they act at once and stay in sync.
 - **Never waiting for X.** At most one picture is on its way to the server;
@@ -172,24 +199,30 @@ tinyvid players). The title is the file name.
   from then on, so there is no break, and it is heard once the queued sound
   ahead of it has played (about half a second). Mute is instant.
 
-### Tests
+## Tests
 
-`sh tests/run.sh` makes test clips with ffmpeg, runs the player on Xvfb with a
-simulated sound card (`tests/audio_sim.c`, which can mimic coarse OSS
-reporting, an unknown queue depth and a fast or slow card clock), sends key
-presses and clicks, freezes the X server the way some window managers do
-during moves, and prints how far apart picture and sound were and how often
-the sound ran dry. `tests/fakewm.c` is just enough of a window manager to test
-EWMH fullscreen.
+`sh tests/run.sh` makes test clips with ffmpeg, runs the players on Xvfb
+with a simulated sound card (`tests/audio_sim.c`, which can mimic coarse
+OSS reporting, drivers that play only whole fragments, an unknown queue
+depth and a fast or slow card clock), sends key presses and clicks, freezes
+the X server the way some window managers do during moves, stages resize
+races, runs some of it under AddressSanitizer, and prints how far apart
+picture and sound were and how often the sound ran dry. `tests/fakewm.c`
+is just enough of a window manager to test EWMH fullscreen.
 
 ## Layout
 
     aviplay.c     AVI reading and decoding (Xvid, MJPEG, MP3, PCM)
+    mpegplay.c    MPEG program stream reading and decoding (libmpeg2,
+                  liba52, MPEG audio, LPCM)
     video/        player.c, player.h: what all players share (window,
                   picture, on-screen text, keys, sound output, clock)
     Makefile
     audio/        copy of realgraybox/audio (see audio/SOURCE), zlib
     third_party/  xvidcore/: Xvid 1.3.7, unpacked and unmodified, GPL-2.0+
+                  libmpeg2-0.5.1/, a52dec-0.8.0/: libmpeg2 and liba52, as
+                  bundled in realgraybox/minidvdplayer, unmodified, GPL-2.0+
+                  config/: the config.h files they are built with
                   minimp3.h from lieff/minimp3, CC0 (public domain)
                   stb_image.h v2.08 from nothings/stb, public domain
                   xbmfont/: realgraybox/xbmfont with the 6x13 and 10x20
@@ -200,9 +233,10 @@ EWMH fullscreen.
 
 ## License
 
-The code written for tinyvid (aviplay.c, video/, tests/, tools/) is under the zlib
-license, stated at the top of each file and in LICENSE. audio/ and xbmfont
-are zlib too, minimp3 and stb_image public domain. Xvid is under the GNU GPL
-version 2 or later, so a player binary built with it, such as aviplay, is
-distributed under the GPL: a binary release comes with the GPL text and the
-source it was built from (this repository at the release's tag).
+The code written for tinyvid (aviplay.c, mpegplay.c, video/, tests/,
+tools/) is under the zlib license, stated at the top of each file and in
+LICENSE. audio/ and xbmfont are zlib too, minimp3 and stb_image public
+domain. Xvid, libmpeg2 and liba52 are under the GNU GPL version 2 or later,
+so the player binaries (built with them) are distributed under the GPL: a
+binary release comes with the GPL text and the source it was built from
+(this repository at the release's tag).
