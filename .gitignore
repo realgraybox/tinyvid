@@ -7,3 +7,4 @@ test/xkey
 test/trace.txt
 test/fakewm
 test/wm.txt
+/build-asan/

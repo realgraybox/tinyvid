@@ -113,7 +113,12 @@ name.
   while a window is dragged and a big write would then block. With
   `XSHM=1` a picture costs the connection a few bytes; this is the most
   robust choice where libXext is available (it falls back to strips on a
-  remote display).
+  remote display). Requests that can wait (hiding the pointer, holding off
+  the screen saver) wait while the connection is full, because Xlib blocks
+  on any write until the server reads again. A window resize takes effect
+  in one place, together with the new picture, so a picture is never sent
+  at a size it doesn't have. X errors are reported and playing goes on;
+  Xlib's default would end the program.
 - **Redraw.** The window has no background, so the server never blanks it; an
   exposed or resized window is repainted from the last picture without
   decoding anything. A burst of resize/expose events costs one repaint.
