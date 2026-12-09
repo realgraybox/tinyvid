@@ -1653,6 +1653,8 @@ static struct {
     int      rate;
     int      muted;
     int      volume;                /* 0..100 % */
+    int      gain;                  /* applied now, in 1/32768; moves to the
+                                       volume's gain over about 10 ms */
 
     int      next;                  /* next audio chunk */
     int      eof;
@@ -1812,10 +1814,20 @@ static void audio_fill(void)
         t0 = now_s();
         {
             const int16_t *src = A.muted ? silence : A.pcm + 2 * A.pcm_pos;
-            if (!A.muted && A.volume < 100) {
-                int g = volume_gain(), k;
-                for (k = 0; k < 2 * n; k++)
-                    scaled[k] = (int16_t)((src[k] * g) >> 15);
+            int g = volume_gain();
+            /* A new volume is applied to the sound written from now on
+             * (heard once the queue ahead of it has played), ramped so
+             * the step doesn't click. */
+            if (!A.muted && (g != 32768 || A.gain != 32768)) {
+                int k;
+                for (k = 0; k < n; k++) {
+                    if (A.gain < g)
+                        A.gain = A.gain + 68 < g ? A.gain + 68 : g;
+                    else if (A.gain > g)
+                        A.gain = A.gain - 68 > g ? A.gain - 68 : g;
+                    scaled[2 * k] = (int16_t)((src[2 * k] * A.gain) >> 15);
+                    scaled[2 * k + 1] = (int16_t)((src[2 * k + 1] * A.gain) >> 15);
+                }
                 src = scaled;
             }
             if (audio_write(src, n) < 0) {
@@ -1887,6 +1899,7 @@ static void audio_restart(double t, int open)
     A.start_pts = t;
     A.started = 0;
     A.target = A.rate * AUDIO_TARGET_MS / 1000 + audio_fragment_frames();
+    A.gain = volume_gain();
 }
 
 static void audio_close_stream(void)
@@ -2000,7 +2013,6 @@ static struct {
     int    need_put;
     double click_at, last_click;    /* single click waits: double click? */
     int    click_x, click_y;
-    double vol_apply_at;            /* restart the sound with the new volume */
     double last_ss;                 /* screen saver last reset */
 } P;
 
@@ -2088,10 +2100,12 @@ static void change_volume(int step)
     A.volume += step;
     if (A.volume < 0) A.volume = 0;
     if (A.volume > 100) A.volume = 100;
-    A.muted = 0;
-    /* restart the sound once the keys stop, not at every repeat */
-    P.vol_apply_at = now_s() + 0.15;
-    osd_show(OSD_VOLUME, NULL, 1.5);
+    /* No restart: the new volume flows in with the sound written from now
+     * on, without a break. Only leaving mute restarts, so that is instant. */
+    if (A.muted)
+        toggle_mute();
+    else
+        osd_show(OSD_VOLUME, NULL, 1.5);
 }
 
 static void cycle_aspect(void)
@@ -2306,18 +2320,6 @@ static double timers(void)
             x_show(1);
         } else {
             wait = 0.1;
-        }
-    }
-    if (P.vol_apply_at) {
-        if (t >= P.vol_apply_at) {
-            P.vol_apply_at = 0;
-            if (A.open) {
-                double pts = clock_now();
-                audio_restart(pts, 1);
-                clock_set(pts);
-            }
-        } else {
-            wait = 0.05;
         }
     }
     if (!X.cursor_hidden) {

@@ -124,9 +124,10 @@ name.
   the text while paused never shows a frame decoded ahead of its time.
 - **Fullscreen** uses the window manager's EWMH fullscreen state where it has
   one, and otherwise covers the screen itself.
-- **Volume** is applied to the samples (squared, so 50 % is about -12 dB);
-  the sound restarts with the new volume once the key is released, so it is
-  heard at once despite the queue.
+- **Volume** is applied to the samples (squared, so 50 % is about -12 dB),
+  ramped over ~10 ms so the steps don't click. It changes the sound written
+  from then on, so there is no break, and it is heard once the queued sound
+  ahead of it has played (about half a second). Mute is instant.
 
 ## Tests
 
