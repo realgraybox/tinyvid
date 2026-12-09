@@ -9,6 +9,8 @@
  *   SIM_FRAG   fragment size in frames for oss mode (default 1024)
  *   SIM_DRIFT  device clock error, e.g. 0.002 = plays 0.2 % fast
  *   SIM_BUF    device buffer in ms (default 500); writes block when full
+ *   SIM_WHOLE  1: only whole fragments (SIM_FRAG) are played, a partly
+ *              filled one waits, like some OSS drivers
  */
 #define _POSIX_C_SOURCE 200809L
 #include <stdlib.h>
@@ -18,6 +20,7 @@
 
 static int rate, open_, mode, frag = 1024, bufcap;
 static double drift, last;
+static int whole;
 static double written, played;      /* frames */
 static int underruns, starving, peak, win_peak, last_peak, win_frames;
 static int clicks, prev_l;  /* sample jumps far beyond the signal's own */
@@ -34,6 +37,17 @@ static void advance(void)
     double t = now();
     if (written > 0)
         played += (t - last) * rate * (1.0 + drift);
+    {
+        double avail = whole ? (double)((long long)(written / frag) * frag) : written;
+        if (played > avail && avail < written) {
+            played = avail;         /* waits for a whole fragment */
+            if (!starving)
+                underruns++;
+            starving = 1;
+            last = t;
+            return;
+        }
+    }
     if (played > written) {
         played = written;           /* underrun: device waits */
         if (!starving)
@@ -53,6 +67,7 @@ int audio_init_backend(enum audio_backend b, int r, int ch)
     mode = !m ? 0 : !strcmp(m, "oss") ? 1 : !strcmp(m, "unknown") ? 2 : 0;
     if ((e = getenv("SIM_FRAG"))) frag = atoi(e);
     drift = (e = getenv("SIM_DRIFT")) ? atof(e) : 0;
+    whole = (e = getenv("SIM_WHOLE")) ? atoi(e) : 0;
     bufcap = (int)((double)rate * ((e = getenv("SIM_BUF")) ? atof(e) : 500) / 1000);
     written = played = 0;
     underruns = starving = peak = win_peak = last_peak = win_frames = 0;

@@ -1878,10 +1878,17 @@ static void audio_fill(void)
         A.dev_written += n;
         if (now_s() - t0 > 0.004) {
             /* The device holds less than we aimed for: aim lower, so that
-             * writing never waits for it again. */
-            int full = audio_queued() - 1024 - audio_fragment_frames();
+             * writing (up to 1024 frames) rarely waits for it again. But
+             * never below one whole fragment plus a margin: some OSS
+             * drivers play only whole fragments, and a queue kept smaller
+             * than that would leave a part-filled one waiting forever. */
+            int frag = audio_fragment_frames();
+            int full = audio_queued() - 1024;
+            int lowest = frag + 2048;
+            if (full < lowest)
+                full = lowest;
             if (full < A.target)
-                A.target = full > 2048 ? full : 2048;
+                A.target = full;
             return;
         }
     }
