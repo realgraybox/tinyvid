@@ -64,7 +64,7 @@ SECTIONS = -ffunction-sections -fdata-sections
 BASE     = $(OPT) $(SECTIONS)
 WARN     = -Wall -Wextra -Wno-unused-parameter
 
-CPPFLAGS += -I./third_party/xvidcore/src -I./audio -I./third_party/xbmfont -I./third_party
+CPPFLAGS += -I./third_party/xvidcore/src -I./audio -I./video -I./third_party/xbmfont -I./third_party
 CPPFLAGS += $(foreach b,$(AUDIO),-DAUDIO_HAVE_$(shell echo $(b) | tr a-z A-Z))
 # About 500 ms of sound is kept queued (AUDIO_TARGET_MS in aviplay.c) so a
 # busy desktop can't starve it; the device buffers must hold more than that:
@@ -107,7 +107,9 @@ AUDIO_SRCS = audio/audio.c
 ifneq ($(filter tinyalsa,$(AUDIO)),)
     AUDIO_SRCS += audio/pcm.c
 endif
-APP_OBJS = $(O)/aviplay.o $(patsubst audio/%.c,$(O)/audio/%.o,$(AUDIO_SRCS))
+# the part all players share: window, on-screen text, keys, sound output
+PLAYER_OBJS = $(O)/video/player.o $(patsubst audio/%.c,$(O)/audio/%.o,$(AUDIO_SRCS))
+APP_OBJS = $(O)/aviplay.o $(PLAYER_OBJS)
 
 # ---------------------------------------------------------------- rules
 .PHONY: all clean install uninstall size sizes
@@ -117,7 +119,11 @@ all: $(TARGET)
 $(TARGET): $(APP_OBJS) $(XVID_LIB)
 	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $(APP_OBJS) $(XVID_LIB) $(LDLIBS)
 
-$(O)/aviplay.o: aviplay.c third_party/minimp3.h third_party/stb_image.h audio/audio.h third_party/xbmfont/xbmfont.h Makefile | $(O)
+$(O)/video/player.o: video/player.c video/player.h audio/audio.h third_party/xbmfont/xbmfont.h Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
+
+$(O)/aviplay.o: aviplay.c video/player.h third_party/minimp3.h third_party/stb_image.h Makefile | $(O)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
 $(O)/audio/%.o: audio/%.c audio/audio.h Makefile
@@ -157,6 +163,6 @@ uninstall:
 	rm -f $(DESTDIR)$(BINDIR)/$(TARGET)
 
 # Test build: simulated sound device + trace output (see tests/run.sh).
-aviplay-sim: aviplay.c tests/audio_sim.c $(XVID_LIB)
-	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DAVIPLAY_TRACE -o $@ \
-		aviplay.c tests/audio_sim.c $(XVID_LIB) $(LDBASE) $(LDFLAGS) $(LDLIBS)
+aviplay-sim: aviplay.c video/player.c video/player.h tests/audio_sim.c $(XVID_LIB)
+	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DTINYVID_TRACE -o $@ \
+		aviplay.c video/player.c tests/audio_sim.c $(XVID_LIB) $(LDBASE) $(LDFLAGS) $(LDLIBS)

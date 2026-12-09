@@ -46,7 +46,7 @@ static Window find(Display *d, Window w)
     XClassHint ch;
 
     if (XGetClassHint(d, w, &ch)) {
-        int ok = ch.res_name && !strcmp(ch.res_name, "aviplay");
+        int ok = ch.res_class && !strcmp(ch.res_class, "Tinyvid");
         if (ch.res_name) XFree(ch.res_name);
         if (ch.res_class) XFree(ch.res_class);
         if (ok)
@@ -120,7 +120,7 @@ int main(int argc, char **argv)
         memset(&m, 0, sizeof(m));
         m.xproperty.type = PropertyNotify;
         m.xproperty.window = w;
-        m.xproperty.atom = XInternAtom(d, "_AVIPLAY_FENCE", False);
+        m.xproperty.atom = XInternAtom(d, "_TINYVID_FENCE", False);
         XSendEvent(d, w, False, StructureNotifyMask, &c);
         XSendEvent(d, w, False, PropertyChangeMask, &m);
         XSync(d, False);
