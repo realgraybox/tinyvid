@@ -109,7 +109,7 @@ mplayer, ffplay, then tinyvid's; with `-t` tinyvid's first.
 | page down / up | -/+ 10 min |
 | home | start of the file |
 | + -  (or 9 0) | volume, in 5 % steps |
-| m | mute / unmute |
+| m | mute / unmute; after "No sound", try the sound device again |
 | f | fullscreen |
 | a | aspect: auto, 4:3, 16:9 |
 | o | show the time all the time |
@@ -213,6 +213,12 @@ decodes them (`video/player.h` says how).
   apart (that costs up to ~0.2 s of decoding at 720x304).
 - **Pause and mute** throw away the queued sound and restart it at the exact
   sample that was being heard, so they act at once and stay in sync.
+- **A sound device that doesn't play.** If the sound clock stands still for
+  2 s, the player says "No sound" and goes on without it, timed by the
+  system clock. That happens when another program has the sound card to
+  itself (old SDL 1 players such as ffplay 0.7 open ALSA or OSS directly),
+  so the sound server takes the sound but can't play it. Press `m` to try
+  again once the other program has stopped.
 - **Never waiting for X.** At most one picture is on its way to the server;
   a marker after it (a property change, or the MIT-SHM completion event)
   says when the server has it, and only then the newest picture is sent.

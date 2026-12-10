@@ -74,6 +74,20 @@ tests/xkey key Left; sleep 1; for i in 1 2 3 4 5 6 7 8 9 10; do tests/xkey resiz
 sleep 1; tests/xkey key q; wait $PLAYER
 python3 tests/analyse.py tests/trace.txt; grep SIM tests/trace.txt | sort | uniq -c
 
+# A sound server that can't open the card (another program has it): the
+# sound is given up after 2 s and the picture goes on; m tries again.
+# SIM_BUF=1000: writes never wait (the player notices the clock stopping);
+# SIM_BUF=500: a write waits and fails, like the Pulse backend.
+for buf in 1000 500; do
+    echo "== sound device takes sound but never plays it (buffer $buf ms)"
+    SIM_STALL=1 SIM_BUF=$buf ./aviplay-sim -s 5 $C/xvid_mp3.avi 2>tests/trace.txt &
+    PLAYER=$!
+    sleep 4; tests/xkey key Right; sleep 1; tests/xkey key m; sleep 3.5; tests/xkey key q
+    wait $PLAYER
+    grep -c "continuing without sound" tests/trace.txt | sed 's/^/given up: /'
+    awk '/^TRACE pts/{split($2,a,"=");p=a[2]} END{printf "last picture %.1f s (from 5 s, +10 s jump)\n",p}' tests/trace.txt
+done
+
 echo "== X server frozen 10 x 1 s (window manager grabs during moves)"
 SIM_BUF=800 ./aviplay-sim -s 5 $C/xvid_mp3.avi 2>tests/trace.txt &
 PLAYER=$!

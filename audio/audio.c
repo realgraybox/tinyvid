@@ -631,6 +631,9 @@ static void audio_close_tinyalsa(int drain) {
 #define PULSE_MAX_CHUNK                 65536u
 #define PULSE_RX_MAX                    65536u
 #define PULSE_LATENCY_POLL_MS           10.0    /* ask the server this often */
+#ifndef AUDIO_PULSE_STALL_MS
+#define AUDIO_PULSE_STALL_MS            2000    /* no room for this long: give up */
+#endif
 
 static int pulse_fd = -1;
 static uint32_t pulse_version;          /* negotiated protocol version */
@@ -1214,12 +1217,16 @@ fail:
 
 /*
  * Blocks only until the server has room (like write() on /dev/dsp),
- * never on the device itself.
+ * never on the device itself, and fails if the server takes nothing for
+ * AUDIO_PULSE_STALL_MS.
  */
+static double pulse_now_ms(void);
+
 static int audio_write_pulse(const int16_t *pcm, int frames) {
     const unsigned char *p = (const unsigned char *)pcm;
     size_t frame = (size_t)audio_channels * sizeof(*pcm);
     size_t bytes = (size_t)frames * frame;
+    double waiting = -1;
 
     if (pulse_fd < 0)
         return -1;
@@ -1227,7 +1234,7 @@ static int audio_write_pulse(const int16_t *pcm, int frames) {
     while (bytes != 0) {
         size_t n;
 
-        if (pulse_poll_input(pulse_requested ? 0 : -1) < 0) {
+        if (pulse_poll_input(pulse_requested ? 0 : 100) < 0) {
             fprintf(stderr, "Pulse: connection lost\n");
             return -1;
         }
@@ -1235,8 +1242,21 @@ static int audio_write_pulse(const int16_t *pcm, int frames) {
             fprintf(stderr, "Pulse: stream was killed by the server\n");
             return -1;
         }
-        if (pulse_requested == 0)
+        if (pulse_requested == 0) {
+            /* The server asks for more as it plays. If it doesn't, it
+             * isn't playing: typically another program has the sound
+             * card to itself, and the server can't open it. */
+            double now = pulse_now_ms();
+            if (waiting < 0)
+                waiting = now;
+            else if (now - waiting > AUDIO_PULSE_STALL_MS) {
+                fprintf(stderr, "Pulse: the server is not playing "
+                        "(is another program using the sound card?)\n");
+                return -1;
+            }
             continue;
+        }
+        waiting = -1;
 
         n = bytes;
         if (n > pulse_requested)
