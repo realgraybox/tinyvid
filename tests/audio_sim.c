@@ -32,6 +32,9 @@
  *   SIM_BUF    device buffer in ms (default 500); writes block when full
  *   SIM_WHOLE  1: only whole fragments (SIM_FRAG) are played, a partly
  *              filled one waits, like some OSS drivers
+ *   SIM_STALL  1: takes sound but never plays it (a sound server that can't
+ *              open a busy card); a write that would wait fails after 2 s,
+ *              like the Pulse backend
  */
 #define _POSIX_C_SOURCE 200809L
 #include <stdlib.h>
@@ -41,7 +44,7 @@
 
 static int rate, open_, mode, frag = 1024, bufcap;
 static double drift, last;
-static int whole;
+static int whole, stall;
 static double written, played;      /* frames */
 static int underruns, starving, peak, win_peak, last_peak, win_frames;
 static int clicks, prev_l;  /* sample jumps far beyond the signal's own */
@@ -56,7 +59,7 @@ static double now(void)
 static void advance(void)
 {
     double t = now();
-    if (written > 0)
+    if (written > 0 && !stall)
         played += (t - last) * rate * (1.0 + drift);
     {
         double avail = whole ? (double)((long long)(written / frag) * frag) : written;
@@ -89,6 +92,7 @@ int audio_init_backend(enum audio_backend b, int r, int ch)
     if ((e = getenv("SIM_FRAG"))) frag = atoi(e);
     drift = (e = getenv("SIM_DRIFT")) ? atof(e) : 0;
     whole = (e = getenv("SIM_WHOLE")) ? atoi(e) : 0;
+    stall = (e = getenv("SIM_STALL")) ? atoi(e) : 0;
     bufcap = (int)((double)rate * ((e = getenv("SIM_BUF")) ? atof(e) : 500) / 1000);
     written = played = 0;
     underruns = starving = peak = win_peak = last_peak = win_frames = 0;
@@ -118,11 +122,15 @@ int audio_write(const int16_t *pcm, int frames)
         last_peak = win_peak;
         win_peak = win_frames = 0;
     }
+    {
+    double t0 = now();
     for (;;) {
         advance();
         if (written - played + frames <= bufcap) break;
+        if (stall && now() - t0 > 2.0) return -1;
         struct timespec ts = { 0, 2000000 };
         nanosleep(&ts, NULL);
+    }
     }
     if (written == 0) last = now();
     written += frames;

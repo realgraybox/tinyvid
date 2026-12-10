@@ -71,6 +71,9 @@
 
 /* How much sound is kept queued in the device. More is safer against
  * stalls (window moves, slow X server), less makes pause/seek snappier. */
+#ifndef AUDIO_STALL_S
+#define AUDIO_STALL_S 2.0           /* sound clock stopped this long: give up */
+#endif
 #ifndef AUDIO_TARGET_MS
 #define AUDIO_TARGET_MS 500
 #endif
@@ -1431,6 +1434,8 @@ static struct {
     double   open_time;
     double   start_pts;
     int      started;               /* the device has begun to play */
+    int      lost;                  /* given up on the device; m tries again */
+    double   last_a, moved_at;      /* sound clock seen last, and when it moved */
     int      target;                /* frames to keep queued */
 
     int16_t  pcm[2 * PCM_MAX];      /* from the source, stereo */
@@ -1463,6 +1468,17 @@ static double audio_clock(void)
 {
     double q = audio_queued();
     return ((double)A.wr - q) / A.rate;
+}
+
+
+/* Carry on without sound; the clock then runs freely from where it is. */
+static void audio_give_up(const char *why)
+{
+    msg("%s, continuing without sound (m tries again)\n", why);
+    audio_drop();
+    A.open = A.enabled = 0;
+    A.lost = 1;
+    osd_show(OSD_TEXT, "No sound", 3.0);
 }
 
 /* Keep about AUDIO_TARGET_MS of sound queued, without blocking for long. */
@@ -1512,9 +1528,7 @@ static void audio_fill(void)
                 src = scaled;
             }
             if (audio_write(src, n) < 0) {
-                msg("sound device failed, continuing without sound\n");
-                audio_drop();
-                A.open = A.enabled = 0;
+                audio_give_up("sound device failed");
                 return;
             }
         }
@@ -1560,6 +1574,7 @@ static void audio_restart(double t, int open)
              : audio_init(A.rate, 2)) != 0) {
         msg("no sound device, playing without sound\n");
         A.enabled = 0;
+        A.lost = 1;
         return;
     }
     A.backend = audio_get_backend();
@@ -1568,6 +1583,8 @@ static void audio_restart(double t, int open)
     A.dev_written = 0;
     A.start_pts = t;
     A.started = 0;
+    A.last_a = t;
+    A.moved_at = A.open_time;
     A.target = A.rate * AUDIO_TARGET_MS / 1000 + audio_fragment_frames();
     A.gain = volume_gain();
 }
@@ -1584,6 +1601,7 @@ static int audio_init_stream(void)
     if (VI.audio_rate <= 0)
         return 0;
     A.enabled = 1;
+    A.lost = 0;
     A.rate = VI.audio_rate;
     return 1;
 }
@@ -1622,6 +1640,16 @@ static void clock_sync(void)
         return;                     /* no sound: the clock runs freely */
     t = now_s();
     a = audio_clock();
+    /* A device that takes sound but doesn't play it (a sound server that
+     * can't open a sound card held by another program) would hold the
+     * picture forever. */
+    if (a != A.last_a) {
+        A.last_a = a;
+        A.moved_at = t;
+    } else if (t - A.moved_at > AUDIO_STALL_S) {
+        audio_give_up("the sound device is not playing");
+        return;
+    }
     if (!A.started) {
         /* hold the picture until the sound has really started */
         if (a > A.start_pts + 0.001 || t - A.open_time > 0.5)
@@ -1761,6 +1789,19 @@ static void toggle_pause(void)
 
 static void toggle_mute(void)
 {
+    if (A.lost && VI.audio_rate > 0 && !A.muted) {
+        /* sound was given up: try the device again */
+        double pts = position();
+        A.lost = 0;
+        A.enabled = 1;
+        if (!P.paused) {
+            audio_restart(pts, 1);
+            clock_set(pts);
+        }
+        if (A.enabled)
+            osd_show(OSD_VOLUME, NULL, 1.5);
+        return;
+    }
     A.muted = !A.muted;
     if (A.open) {                   /* make it heard at once */
         double pts = clock_now();
