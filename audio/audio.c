@@ -641,6 +641,7 @@ static uint32_t pulse_tag;              /* next request tag */
 static uint32_t pulse_channel = PULSE_INVALID;
 static size_t pulse_requested;          /* bytes the server asked for */
 static int pulse_dead;
+static int pulse_stalled;              /* a write gave up: the server is not playing */
 static uint32_t pulse_sink_bytes;       /* the server's own buffer (configured) */
 /* audio_queued_pulse(): last answer to the latency query */
 static int pulse_lat_ok;                /* the server answers it */
@@ -1053,6 +1054,7 @@ static void pulse_reset(void) {
     pulse_channel = PULSE_INVALID;
     pulse_requested = 0;
     pulse_dead = 0;
+    pulse_stalled = 0;
     pulse_tag = 0;
     pulse_sink_bytes = 0;
     pulse_lat_ok = 0;
@@ -1252,6 +1254,7 @@ static int audio_write_pulse(const int16_t *pcm, int frames) {
             else if (now - waiting > AUDIO_PULSE_STALL_MS) {
                 fprintf(stderr, "Pulse: the server is not playing "
                         "(is another program using the sound card?)\n");
+                pulse_stalled = 1;      /* a drain would wait forever too */
                 return -1;
             }
             continue;
@@ -1374,8 +1377,9 @@ static void audio_close_pulse(int drain) {
     if (pulse_channel != PULSE_INVALID && !pulse_dead) {
         int ok = 1;
 
-        /* play out what is buffered, like SNDCTL_DSP_SYNC */
-        if (drain) {
+        /* play out what is buffered, like SNDCTL_DSP_SYNC; not when
+           the server has stopped playing, or the drain never ends */
+        if (drain && !pulse_stalled) {
             ts_command(&t, PULSE_CMD_DRAIN_PLAYBACK);
             ts_u32(&t, pulse_channel);
             ok = pulse_request(&t, &pos) == 0;

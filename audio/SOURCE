@@ -1,11 +1,5 @@
 Copied from https://github.com/realgraybox/audio
-commit f4783675ac3a0f3730c4270acf81f99b71a6d6d0
+commit 9f13a0e6495d3ea9436640bb348961a596404f68
 (audio.c, audio.h, pcm.c, pcm.h, asoundlib.h, asound.h)
 
-Local change in audio.c: CLOCK_MONOTONIC falls back to CLOCK_REALTIME
-where the C library lacks it (old uclibc). Worth taking upstream.
-
-Local change in audio.c: a Pulse write waits at most AUDIO_PULSE_STALL_MS
-(2 s) for the server to ask for more, then fails. Before, it waited
-forever when the server could not play (sound card held by another
-program, e.g. an old SDL 1 player using ALSA or OSS directly).
+No local changes.
