@@ -71,6 +71,9 @@
 
 /* How much sound is kept queued in the device. More is safer against
  * stalls (window moves, slow X server), less makes pause/seek snappier. */
+#ifndef TINYVID_VERSION
+#define TINYVID_VERSION "unknown"
+#endif
 #ifndef AUDIO_STALL_S
 #define AUDIO_STALL_S 2.0           /* sound clock stopped this long: give up */
 #endif
@@ -2204,6 +2207,7 @@ static void natural_size(int *w, int *h)
 
 static void usage(void)
 {
+    fprintf(stderr, "%s (tinyvid %s)\n", prog, TINYVID_VERSION);
     fprintf(stderr, "usage: %s [-f] [-m] [-n] [-s seconds] [-v volume] %s ...\n",
             prog, NSRCS == 1 ? S->files : "file");
     fprintf(stderr,

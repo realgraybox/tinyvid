@@ -1,0 +1,49 @@
+tinyvid binaries
+
+    aviplay      AVI: Xvid, DivX 4/5, Motion-JPEG; MP3, MP2, PCM sound
+    mpegplay     MPEG-1/2 program streams: .mpg, .vob, VCD .dat;
+                 MPEG audio, AC3, LPCM sound
+    tinyvid      both players in one program: picks the player per file
+    tinyvid.sh   plays a file with the best player found (mpv, mplayer,
+                 ffplay, then tinyvid's; -t: tinyvid's first)
+
+They need an X11 desktop. Sound goes to PulseAudio/PipeWire, else OSS
+(/dev/dsp), else ALSA directly. BUILDINFO tells how they were built (and,
+for the dynamic build, which glibc they need).
+
+Install
+-------
+Copy the programs to a directory in your PATH, e.g.
+
+    cp aviplay mpegplay tinyvid tinyvid.sh /usr/local/bin/
+
+or, for ~/bin:
+
+    mkdir -p ~/bin && cp aviplay mpegplay tinyvid tinyvid.sh ~/bin/
+
+Either the two players or tinyvid alone is enough. tinyvid run under the
+name aviplay or mpegplay is that player, so links can take the place of
+the two:
+
+    cd /usr/local/bin && ln -sf tinyvid aviplay && ln -sf tinyvid mpegplay
+
+Check the download first, if you like:
+
+    sha256sum -c tinyvid-*.tar.gz.sha256      (the archive)
+    sha256sum -c SHA256SUMS                   (the programs, once unpacked)
+
+Use
+---
+    tinyvid film.avi
+    tinyvid -f CD1.avi CD2.avi        fullscreen, one after the other
+    mpegplay -s 600 dvd.vob           from 10 minutes in
+
+Press h in the window for the keys. A .srt file next to the video (same
+name) is shown as subtitles. See README.md for everything else.
+
+License
+-------
+The programs are distributed under the GNU GPL version 2 or later
+(licenses/GPL-2.txt), because they contain the Xvid, libmpeg2 and liba52
+decoders. NOTICE lists all the code in them, its licenses, and where to get
+the complete source.

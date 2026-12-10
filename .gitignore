@@ -12,3 +12,5 @@ tests/wm.txt
 /build-asan/
 /tinyvid
 /tests/bin/
+/tinyvid-*.tar.gz
+/tinyvid-*.tar.gz.sha256
