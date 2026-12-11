@@ -82,9 +82,14 @@ int main(int argc, char **argv)
         XCloseDisplay(d);
         return 0;
     }
-    w = find(d, DefaultRootWindow(d));
+    {   /* a player started just before (slow under AddressSanitizer)
+           may not have its window yet: wait up to 10 s */
+        int tries;
+        for (tries = 0; !(w = find(d, DefaultRootWindow(d))) && tries < 200; tries++)
+            usleep(50000);
+    }
     if (!w) {
-        fprintf(stderr, "xkey: no aviplay window\n");
+        fprintf(stderr, "xkey: no player window\n");
         return 1;
     }
     memset(&ev, 0, sizeof(ev));
