@@ -10,10 +10,12 @@ beyond Xlib. Sound goes through [audio](https://github.com/realgraybox/audio)
 picture and sound stay together. They build with gcc 3.4 and uClibc as small
 static binaries as well as with a current glibc.
 
-    aviplay     AVI: Xvid, DivX 4/5 (MPEG-4 ASP), Motion-JPEG;
-                MP3, MP2, PCM sound
+    aviplay     AVI of any size (OpenDML too): Xvid, DivX 4/5 (MPEG-4 ASP),
+                Motion-JPEG; MP3, MP2, AC3, PCM, u-law/A-law and
+                IMA/MS ADPCM sound
     mpegplay    MPEG program streams: .mpg, .vob, VCD .dat with MPEG-1 or
-                MPEG-2 video; MPEG audio, AC3 and LPCM sound
+                MPEG-2 video; MPEG audio, AC3 and LPCM sound; MPEG-1/2
+                video streams (.m1v, .m2v)
     tinyvid     optional: both in one program, which picks the player
                 for each file
     tinyvid.sh  plays any video file with the best player found
@@ -27,18 +29,28 @@ files in a row.
 
 | Player | Plays | Decoders | State |
 |---|---|---|---|
-| aviplay | AVI with MPEG-4 ASP or MJPEG video | xvidcore, minimp3, stb_image | done |
-| mpegplay | MPEG-1/2 program streams (.mpg, .vob, .dat) | libmpeg2, liba52, minimp3 | done |
+| aviplay | AVI (OpenDML too) with MPEG-4 ASP or MJPEG video | xvidcore, minimp3, liba52, stb_image | done |
+| mpegplay | MPEG-1/2 program streams (.mpg, .vob, .dat), video streams (.m1v, .m2v) | libmpeg2, liba52, minimp3 | done |
 
 Together they cover most legacy video files: AVI films of the Xvid/DivX
-years, VCDs, DVD material and MPEG recordings. Done as well: `.srt`
-subtitles, deinterlacing, `tinyvid.sh`, the single `tinyvid` program.
+years (AC3 5.1 rips and 1.4 GB+ files included), camera clips in AVI
+(Motion-JPEG with PCM, u-law or ADPCM sound), VCDs, DVD material and MPEG
+recordings. Done as well: `.srt` subtitles, deinterlacing, `tinyvid.sh`,
+the single `tinyvid` program.
 
-Not planned: MPEG-TS (.ts), H.264/AAC (.mp4, .mkv), Ogg Theora (.ogv),
-DivX 3 (MS-MPEG4).
-ffmpeg converts such files to AVI or MPEG that these players play, e.g.
+Being considered: QuickTime `.mov` for camera clips (Motion-JPEG and
+MPEG-4 ASP with PCM/ADPCM sound), MPEG-TS (`.ts`, `.m2t`) with MPEG-2
+video.
 
-    ffmpeg -i in.ogv -c:v libxvid -q:v 3 -vtag XVID -c:a libmp3lame -b:a 192k out.avi
+Not planned: H.264/AAC (.mp4, .mkv), WMV/WMA, Flash video (.flv), Ogg
+Theora (.ogv), DivX 3 (MS-MPEG4). ffmpeg converts such files to AVI or
+MPEG that these players play (tinyvid.sh prints the command when they
+can't play a file), e.g.
+
+    ffmpeg -i in.mp4 -c:v mpeg4 -vtag XVID -q:v 3 -c:a ac3 -b:a 192k out.avi
+
+ffmpeg's own MPEG-4 and AC3 encoders are in every ffmpeg build; with
+libxvid and libmp3lame, `-c:v libxvid -c:a libmp3lame` works as well.
 
 ## Building
 
@@ -47,6 +59,7 @@ ffmpeg converts such files to AVI or MPEG that these players play, e.g.
     make STATIC=1           # static build
     make CC=i386-linux-uclibc-gcc     # i386 / uclibc toolchains link static by default
     make MJPEG=1 MP2=1      # aviplay: Motion-JPEG and MPEG layer I/II sound
+    make AC3=0              # aviplay without AC3 sound (liba52), ~25 KB less
     make XSHM=1             # MIT-SHM pictures (needs libXext), see below
     make SMALL_FONTS=1      # on-screen text from the small font only (~16 KB less)
     make AUDIO="oss"        # choose sound backends: pulse oss tinyalsa
@@ -66,8 +79,9 @@ copy of those (static glibc: 2.6 MB instead of 4.8 MB).
 
 `CFLAGS` and `LDFLAGS` given to make are added to the build; they don't
 replace `-Os`, the `-ffunction-sections`/`--gc-sections` that drop unused
-code, or `-static`. mpegplay reads files over 2 GB on 32-bit systems too;
-a C library without large file support needs `make CFLAGS=-DNO_LFS`.
+code, or `-static`. Both players read files over 2 GB on 32-bit systems
+too; a C library without large file support needs
+`make CFLAGS=-DNO_LFS` (files up to 2 GB then).
 
 Needs only a C compiler (gcc 3.4 or newer) and Xlib. The decoders are
 compiled from `third_party/` (unmodified upstream Xvid 1.3.7, libmpeg2
@@ -77,8 +91,8 @@ their `configure` scripts are not used (small `config.h` files in
 tree builds for 32- and 64-bit. Unused code (the Xvid encoder, unused audio
 paths) is dropped by `--gc-sections`.
 
-Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 310 KB, mpegplay
-205 KB, tinyvid 410 KB (about 16 KB less each with `SMALL_FONTS=1`). `make sizes`
+Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 340 KB, mpegplay
+208 KB, tinyvid 412 KB (about 16 KB less each with `SMALL_FONTS=1`). `make sizes`
 (or `make MAP=file.map` and `awk -f tools/mapsize.awk file.map`) shows where
 the bytes of your own build come from.
 
@@ -101,7 +115,9 @@ known by the file's first bytes (by its name's extension only if they
 don't tell), so AVI and MPEG files can be mixed; run as `aviplay` or
 `mpegplay` (a link of that name), or as `tinyvid aviplay ...`, it is that
 player. tinyvid.sh plays each file with the first player it finds: mpv,
-mplayer, ffplay, then tinyvid's; with `-t` tinyvid's first.
+mplayer, ffplay, then tinyvid's; with `-t` tinyvid's first. When
+tinyvid's player can't play a file, tinyvid.sh prints the ffmpeg command
+that makes a copy it plays.
 
 | key | |
 |---|---|
@@ -160,25 +176,31 @@ progressive almost always.
 
 | | |
 |---|---|
+| files | AVI, and OpenDML (AVI 2.0) of any size: films over 1 GB, captures |
 | video | MPEG-4 ASP: Xvid, DivX 4/5, FMP4 (B-frames and packed bitstreams too) |
 | | Motion-JPEG with `make MJPEG=1` |
-| sound | MP3 (CBR and VBR), uncompressed PCM 8/16 bit mono/stereo |
+| sound | MP3 (CBR and VBR), AC3 (mixed down to stereo; not with `make AC3=0`) |
+| | uncompressed PCM 8/16 bit, u-law, A-law, IMA ADPCM, Microsoft ADPCM |
 | | MPEG-1/2 Layer I/II with `make MP2=1` |
 
 Not supported: DivX 3 / MS-MPEG4 (`DIV3`, `MP43`, ...), which is a different
-codec from MPEG-4 ASP and refused with a message, and OpenDML files beyond
-their first 1 GB part.
+codec from MPEG-4 ASP and refused with a message; DTS sound.
 
 Audio and video are read through the AVI index (`idx1`), each at its own
 pace; without an index, the `movi` list is scanned when the file is opened.
-The picture's aspect comes from the MPEG-4 stream (its pixel aspect) or
-the AVI `vprp` header.
+An OpenDML file is made of several RIFF parts of up to 1 GB; its own index
+(`indx` and the `ix##` chunks it lists) covers all of them. Without it,
+`idx1` covers the first part and the others are scanned. The picture's
+aspect comes from the MPEG-4 stream (its pixel aspect) or the AVI `vprp`
+header. The first sound stream plays; 5.1 AC3, as on many DVD rips, is
+mixed down to stereo.
 
 ## mpegplay
 
 | | |
 |---|---|
 | files | MPEG-1 and MPEG-2 program streams: .mpg, .mpeg, .vob; VCD .dat (RIFF CDXA) |
+| | MPEG-1 and MPEG-2 video streams (no sound): .m1v, .m2v, .mpv |
 | video | MPEG-1, MPEG-2 (libmpeg2) |
 | sound | MPEG audio layer I/II/III (minimp3), AC3 (liba52, mixed down to stereo), DVD LPCM 16 bit |
 
@@ -195,6 +217,15 @@ the target (further back if key frames are far apart) and decodes up to it:
 jumps are as exact as in aviplay. The length is read from the time stamps
 at the end of the file. A VCD .dat file's 2352-byte CD sectors are taken
 apart as the file is read.
+
+A bare video stream (as DVD authoring tools, webcams and encoders write
+them: `file` says "MPEG sequence") has no time stamps; the time code of
+each GOP header stands in for them, so jumps are as exact as in a program
+stream. If a stream's time codes don't go up (all zero, say), times come
+from the position in the file instead, and jumps land within a few frames
+of where asked. Pictures are timed by counting fields, so 3:2 pulldown
+plays smoothly. HD streams (MP@HL, 1920x1080) play too, given the CPU
+for them: decoding is plain C.
 
 ## How it works
 
@@ -260,14 +291,19 @@ OSS reporting, drivers that play only whole fragments, an unknown queue
 depth and a fast or slow card clock), sends key presses and clicks, freezes
 the X server the way some window managers do during moves, stages resize
 races, runs some of it under AddressSanitizer, and prints how far apart
-picture and sound were and how often the sound ran dry. `tests/fakewm.c`
-is just enough of a window manager to test EWMH fullscreen.
+picture and sound were and how often the sound ran dry. The sound each
+decoder gives is compared with ffmpeg's decoding of the same file
+(`SIM_DUMP`, `tests/snr.py`), and the bare video streams' times and jumps
+are checked. `BIG=1 sh tests/run.sh` also makes a 2.7 GB OpenDML file and
+plays it from its later parts. `tests/fakewm.c` is just enough of a window
+manager to test EWMH fullscreen.
 
 ## Layout
 
-    aviplay.c     AVI reading and decoding (Xvid, MJPEG, MP3, PCM)
-    mpegplay.c    MPEG program stream reading and decoding (libmpeg2,
-                  liba52, MPEG audio, LPCM)
+    aviplay.c     AVI reading and decoding (Xvid, MJPEG, MP3, AC3, PCM,
+                  u-law/A-law, ADPCM), OpenDML indexes
+    mpegplay.c    MPEG program stream and video stream reading and
+                  decoding (libmpeg2, liba52, MPEG audio, LPCM)
     tinyvid.c     main() of tinyvid: both players in one program
     tinyvid.sh    plays a file with the best player found
     video/        player.c, player.h: what all players share (window,

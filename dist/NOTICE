@@ -36,7 +36,7 @@ libmpeg2 0.5.1 (MPEG-1/2 video decoder; mpegplay)
     and others.
     GNU GPL v2 or later.
 
-liba52 0.8.0 (AC3 decoder; mpegplay)
+liba52 0.8.0 (AC3 decoder; mpegplay, and aviplay unless built with AC3=0)
     Copyright (C) 2000-2003 Michel Lespinasse, (C) 1999-2000 Aaron Holtzman
     and others.
     GNU GPL v2 or later.

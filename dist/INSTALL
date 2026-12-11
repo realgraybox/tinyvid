@@ -1,8 +1,9 @@
 tinyvid binaries
 
-    aviplay      AVI: Xvid, DivX 4/5, Motion-JPEG; MP3, MP2, PCM sound
+    aviplay      AVI (OpenDML too): Xvid, DivX 4/5, Motion-JPEG; MP3, MP2,
+                 AC3, PCM, u-law/A-law, IMA/MS ADPCM sound
     mpegplay     MPEG-1/2 program streams: .mpg, .vob, VCD .dat;
-                 MPEG audio, AC3, LPCM sound
+                 MPEG audio, AC3, LPCM sound; MPEG video streams .m1v, .m2v
     tinyvid      both players in one program: picks the player per file
     tinyvid.sh   plays a file with the best player found (mpv, mplayer,
                  ffplay, then tinyvid's; -t: tinyvid's first)
