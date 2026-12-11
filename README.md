@@ -1,4 +1,5 @@
 <img width="726" height="329" alt="tinyvid" src="https://github.com/user-attachments/assets/95a6197c-853a-40db-a12b-3ab893bf9a1d" />
+
 # tinyvid
 
 Small video players for X11 on Linux: the video counterpart to
