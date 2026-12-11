@@ -29,12 +29,14 @@
 #
 # The player for each file is the first one found:
 #   .avi .divx                 mpv, mplayer, ffplay, aviplay, tinyvid
-#   .mpg .mpeg .vob .dat ...   mpv, mplayer, ffplay, mpegplay, tinyvid
+#   .mpg .mpeg .vob .dat .m2v ...   mpv, mplayer, ffplay, mpegplay, tinyvid
 #   others (.mp4 .mkv ...)     mpv, mplayer, ffplay, tinyvid
 # aviplay, mpegplay and tinyvid (both in one program) are the small
 # players from tinyvid (https://github.com/realgraybox/tinyvid), for
 # machines that have none of the others; tinyvid looks at the file's
 # first bytes, so it also plays AVI or MPEG files with other names.
+# When one of these can't play a file, the ffmpeg command that makes a
+# copy it can play is printed.
 #
 # Change the lists below to suit; it is a plain script.
 
@@ -62,9 +64,17 @@ big() {
   return 1
 }
 tiny() {      # tiny PLAYER: that tinyvid player, or tinyvid itself
-  if [ -n "$1" ] && have "$1"; then "$1" -- "$f"; return 0; fi
-  if have tinyvid; then tinyvid -- "$f"; return 0; fi
+  if [ -n "$1" ] && have "$1"; then "$1" -- "$f" || hint; return 0; fi
+  if have tinyvid; then tinyvid -- "$f" || hint; return 0; fi
   return 1
+}
+# a tinyvid player couldn't play f: how ffmpeg makes a copy it plays
+# (ffmpeg's own MPEG-4 and AC3 encoders, which every build has)
+hint() {
+  q=$(printf '%s' "$f" | sed "s/'/'\\\\''/g")
+  echo "tinyvid.sh: if $f is in a format tinyvid doesn't play, ffmpeg can make a copy it plays:" >&2
+  echo "    ffmpeg -i '$q' -c:v mpeg4 -vtag XVID -q:v 3 -c:a ac3 -b:a 192k '${q%.*}.tinyvid.avi'" >&2
+  status=1
 }
 
 status=0
@@ -76,7 +86,7 @@ for f in "$@"; do
   fi
   case $(printf '%s' "$f" | tr 'A-Z' 'a-z') in
     *.avi|*.divx) p=aviplay ;;
-    *.mpg|*.mpeg|*.mpe|*.vob|*.dat|*.m2p|*.vro) p=mpegplay ;;
+    *.mpg|*.mpeg|*.mpe|*.vob|*.dat|*.m2p|*.vro|*.m1v|*.m2v|*.mpv) p=mpegplay ;;
     *) p= ;;
   esac
   if [ $tiny_first = 1 ]; then
