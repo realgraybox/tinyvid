@@ -259,12 +259,16 @@ static struct {
     int       tc_bad, gops;
 } ES;
 
-/* Frame rate of a sequence header's frame_rate_code */
+/* Frame rate of a sequence header's frame_rate_code: 1-8 are MPEG's,
+ * 9-13 the unofficial ones libmpeg2 knows too (Xing 15 fps; the
+ * "economy rates" 5, 10, 12, 15 fps of webcam and capture software) */
 static void es_rate(int code)
 {
-    static const int n[9] = { 25, 24000, 24, 25, 30000, 30, 50, 60000, 60 };
-    static const int d[9] = { 1, 1001, 1, 1, 1001, 1, 1, 1001, 1 };
-    if (code < 1 || code > 8)
+    static const int n[14] = { 25, 24000, 24, 25, 30000, 30, 50, 60000, 60,
+                               15, 5, 10, 12, 15 };
+    static const int d[14] = { 1, 1001, 1, 1, 1001, 1, 1, 1001, 1,
+                               1, 1, 1, 1, 1 };
+    if (code < 1 || code > 13)
         code = 0;
     ES.rate_n = n[code];
     ES.rate_d = d[code];

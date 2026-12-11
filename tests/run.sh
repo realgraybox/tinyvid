@@ -284,6 +284,9 @@ echo "== mpegplay: bare video streams (.m1v, .m2v): length, jumps, timing"
 [ -f $M/longgop_tc10h.m2v ] || ffmpeg -v error -y -f lavfi -i testsrc=size=720x576:rate=25 \
     -t 40 -c:v mpeg2video -b:v 4M -g 250 -bf 2 -timecode 10:00:00:00 -f mpeg2video \
     $M/longgop_tc10h.m2v
+# 5 fps: one of the unofficial frame rates (webcam software)
+[ -f $M/cam5.m1v ] || ffmpeg -v error -y -f lavfi -i testsrc=size=352x290:rate=5 -t 23 \
+    -c:v mpeg1video -strict unofficial -b:v 300k -g 7 -f mpeg1video $M/cam5.m1v
 python3 - $M <<'EOF2'
 import sys
 m = sys.argv[1]
@@ -304,7 +307,7 @@ while True:
     i = k; first = False
 open(m + '/longgop_1seq.m2v', 'wb').write(out)
 EOF2
-for f in cif.m1v cif_notc.m1v hd_df.m2v longgop_tc10h.m2v longgop_1seq.m2v; do
+for f in cif.m1v cif_notc.m1v cam5.m1v hd_df.m2v longgop_tc10h.m2v longgop_1seq.m2v; do
     for s in 0 17.5; do
         timeout 3 ./mpegplay-sim -s $s $M/$f 2>tests/trace.txt || true
         [ $s = 0 ] && grep -v TRACE tests/trace.txt | grep -v SIM
