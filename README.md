@@ -50,6 +50,7 @@ ffmpeg converts such files to AVI or MPEG that these players play, e.g.
     make AUDIO="oss"        # choose sound backends: pulse oss tinyalsa
     make DEBUG=1
     make sizes              # what each library/object adds to each player
+    make release            # binary release archive of this build (RELEASING.md)
     make install PREFIX=/usr/local      # aviplay, mpegplay, tinyvid.sh
 
     make multi              # tinyvid: both players in one program
@@ -181,8 +182,8 @@ the AVI `vprp` header.
 
 The first video stream plays, with the first sound stream in this order:
 MPEG audio, AC3, LPCM. Not supported: MPEG transport streams (.ts), DTS and
-20/24-bit LPCM sound (the film then plays without sound), subtitles,
-interlaced pictures are shown as they are (no deinterlacing).
+20/24-bit LPCM sound (the film then plays without sound), DVD subtitles
+(subpicture streams; a `.srt` file works).
 
 The file is read by two cursors, one for the picture stream and one for the
 sound stream, each at its own pace; times come from the packets' time
@@ -270,7 +271,8 @@ is just enough of a window manager to test EWMH fullscreen.
     video/        player.c, player.h: what all players share (window,
                   picture, on-screen text, keys, sound output, clock)
     Makefile
-    audio/        copy of realgraybox/audio (see audio/SOURCE), zlib
+    audio/        copy of realgraybox/audio (see audio/SOURCE), zlib; its
+                  TinyALSA part (pcm.c, pcm.h, asoundlib.h) BSD-3-Clause
     third_party/  xvidcore/: Xvid 1.3.7, unpacked and unmodified, GPL-2.0+
                   libmpeg2-0.5.1/, a52dec-0.8.0/: libmpeg2 and liba52, as
                   bundled in realgraybox/minidvdplayer, unmodified, GPL-2.0+
@@ -281,14 +283,19 @@ is just enough of a window manager to test EWMH fullscreen.
                   fonts (see third_party/xbmfont/README.md), zlib; the
                   fonts are the X11 misc-fixed fonts, public domain
     tests/        test scripts (sh tests/run.sh)
-    tools/        mapsize.awk: size per library from a link map
+    tools/        mapsize.awk: size per library from a link map;
+                  release.sh: packs a binary release (make release)
+    dist/         what a binary release carries besides the programs:
+                  NOTICE, INSTALL, license texts
+    VERSION, RELEASE_NOTES.md, RELEASING.md
 
 ## License
 
 The code written for tinyvid (aviplay.c, mpegplay.c, tinyvid.c, tinyvid.sh,
 video/, tests/, tools/) is under the zlib license, stated at the top of each file and in
-LICENSE. audio/ and xbmfont are zlib too, minimp3 and stb_image public
-domain. Xvid, libmpeg2 and liba52 are under the GNU GPL version 2 or later,
+LICENSE. audio/ and xbmfont are zlib too (audio's TinyALSA part
+BSD-3-Clause), minimp3 and stb_image public domain. Xvid, libmpeg2 and liba52 are under the GNU GPL version 2 or later,
 so the player binaries (built with them) are distributed under the GPL: a
 binary release comes with the GPL text and the source it was built from
-(this repository at the release's tag).
+(this repository at the release's tag). `dist/NOTICE` lists every part of
+the binaries and its license; RELEASING.md says how a release is made.

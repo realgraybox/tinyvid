@@ -1,0 +1,94 @@
+tinyvid - notices for the binaries
+
+The programs aviplay, mpegplay and tinyvid are built from the tinyvid
+source and the code listed below. Because Xvid, libmpeg2 and liba52 are
+under the GNU General Public License, the programs as a whole are
+distributed under the GNU GPL, version 2 or later (licenses/GPL-2.txt).
+
+Source code
+-----------
+The complete source these programs were built from is the tinyvid
+repository at the tag named in BUILDINFO:
+
+    https://github.com/realgraybox/tinyvid
+
+and the source archive attached to the same release
+(tinyvid-<version>-src.tar.gz). It includes the Makefile used to build
+them; BUILDINFO records the compiler and options.
+
+Code in the programs
+--------------------
+tinyvid's own code (aviplay.c, mpegplay.c, tinyvid.c, tinyvid.sh, video/)
+    Copyright (C) 2026 M. Glargaard, aka graybox. zlib license (LICENSE).
+
+audio (sound output; realgraybox/audio)
+    Copyright (C) 2026 M. Glargaard, aka graybox. zlib license.
+    Its TinyALSA part (pcm.c, pcm.h, asoundlib.h) is
+    Copyright 2011, The Android Open Source Project, under the BSD license
+    below.
+
+Xvid 1.3.7 (MPEG-4 ASP video decoder; aviplay)
+    Copyright (C) 2001-2014 Peter Ross and the Xvid team (see AUTHORS in
+    its source). GNU GPL v2 or later.
+
+libmpeg2 0.5.1 (MPEG-1/2 video decoder; mpegplay)
+    Copyright (C) 2000-2003 Michel Lespinasse, (C) 1999-2000 Aaron Holtzman
+    and others.
+    GNU GPL v2 or later.
+
+liba52 0.8.0 (AC3 decoder; mpegplay)
+    Copyright (C) 2000-2003 Michel Lespinasse, (C) 1999-2000 Aaron Holtzman
+    and others.
+    GNU GPL v2 or later.
+
+minimp3 (MPEG audio decoder)
+    By lieff. CC0 1.0: dedicated to the public domain.
+
+stb_image (JPEG decoder; aviplay built with MJPEG=1)
+    By Sean Barrett. Public domain.
+
+xbmfont (on-screen text; realgraybox/xbmfont)
+    Copyright (c) 2026 M. Glargaard, aka realgraybox. zlib license.
+    The 6x13 and 10x20 fonts are the X11 misc-fixed fonts, public domain.
+
+X11 client libraries (static builds only)
+    libX11 and, depending on the toolchain, libxcb, libXau, libXdmcp,
+    libXext: MIT/X11 licenses, notices in licenses/X11-libs.txt.
+
+The C library (static builds only)
+    Static builds contain parts of the C library they were linked with
+    (uClibc or glibc; BUILDINFO says which version), under the GNU Lesser
+    General Public License 2.1 (licenses/LGPL-2.1.txt). Because the
+    complete source of the programs is available (above), you can rebuild
+    and relink them with a modified C library. The C library's own source
+    is available from its project, and for the uClibc release it is also
+    attached to the release on GitHub.
+
+Dynamic builds use the system's C library and Xlib and contain neither.
+
+TinyALSA license
+----------------
+Copyright 2011, The Android Open Source Project
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+    * Redistributions of source code must retain the above copyright
+      notice, this list of conditions and the following disclaimer.
+    * Redistributions in binary form must reproduce the above copyright
+      notice, this list of conditions and the following disclaimer in the
+      documentation and/or other materials provided with the distribution.
+    * Neither the name of The Android Open Source Project nor the names of
+      its contributors may be used to endorse or promote products derived
+      from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY The Android Open Source Project ``AS IS'' AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL The Android Open Source Project BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
