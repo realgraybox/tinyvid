@@ -23,7 +23,8 @@
  * mpegplay - a small MPEG program stream player.
  *
  *   files: MPEG-1 and MPEG-2 program streams (.mpg, .mpeg, .vob), VCD
- *          .dat files (RIFF CDXA sectors)
+ *          .dat files (RIFF CDXA sectors), MPEG-1/2 video streams without
+ *          a program stream around them (.m1v, .m2v: no sound)
  *   video: MPEG-1 and MPEG-2 through libmpeg2
  *   sound: MPEG audio layer I/II/III (minimp3), AC3 (liba52), DVD LPCM
  *          (16 bit)
@@ -33,8 +34,10 @@
  * come from the packets' time stamps (PTS). Program streams have no index:
  * a jump finds its place by bisection over the time stamps, starts at a
  * key frame (I picture) before the target, and the player decodes up to
- * the target. The window, keys, sound output and clock are tinyvid's
- * shared player (video/player.c).
+ * the target. A bare video stream is cut into packets at its GOP headers,
+ * whose time codes (or, if they are no good, the position in the file)
+ * stand in for time stamps. The window, keys, sound output and clock are
+ * tinyvid's shared player (video/player.c).
  */
 #define _XOPEN_SOURCE 500
 #define _POSIX_C_SOURCE 200809L
@@ -67,6 +70,7 @@
 typedef struct {
     FILE     *f;
     int       cdxa;                 /* VCD .dat: 2352-byte sectors */
+    int       es;                   /* a bare video stream (.m1v, .m2v) */
     long long data_off;             /* where the sectors start */
     long long size;                 /* of the stream, without sector headers */
     long long base;                 /* stream offset of buf[0] */
@@ -166,7 +170,7 @@ static int rd_open(rd_t *r, const char *path)
     uint8_t h[12];
 
     r->f = NULL;
-    r->cdxa = 0;
+    r->cdxa = r->es = 0;
     r->data_off = r->size = r->base = 0;
     r->pos = r->len = 0;
     r->sec = NULL;
@@ -197,6 +201,8 @@ static int rd_open(rd_t *r, const char *path)
             at += 8 + le32(h + 4) + (le32(h + 4) & 1);
         }
     }
+    /* a video stream starts with a sequence header */
+    r->es = h[0] == 0 && h[1] == 0 && h[2] == 1 && h[3] == 0xB3;
     rd_seek(r, 0);
     return 0;
 }
@@ -236,9 +242,129 @@ static int64_t read_pts(const uint8_t *p)
            ((int64_t)(p[2] >> 1) << 15) | ((int64_t)p[3] << 7) | (p[4] >> 1);
 }
 
+/* ======================================================================
+ * bare video streams: packets cut at GOP headers, timed by their time
+ * codes or by the position in the file
+ * ====================================================================== */
+
+#define ES_ID   0xE0                /* the stream number they get */
+#define ES_PKT  65536               /* longest packet */
+enum { ES_TC, ES_POS };
+
+static struct {
+    int       mode;                 /* ES_TC: GOP time codes; ES_POS: position */
+    int       rate_n, rate_d;       /* frame rate, from the sequence header */
+    double    byte_rate;            /* ES_POS: bytes a second */
+    int64_t   last_tc;              /* checking the time codes when opening */
+    int       tc_bad, gops;
+} ES;
+
+/* Frame rate of a sequence header's frame_rate_code */
+static void es_rate(int code)
+{
+    static const int n[9] = { 25, 24000, 24, 25, 30000, 30, 50, 60000, 60 };
+    static const int d[9] = { 1, 1001, 1, 1, 1001, 1, 1, 1001, 1 };
+    if (code < 1 || code > 8)
+        code = 0;
+    ES.rate_n = n[code];
+    ES.rate_d = d[code];
+}
+
+/* A GOP header's time code (b: the 4 bytes after its start code) in 90 kHz.
+ * Its seconds are nominal (30 for 29.97 fps); drop-frame codes skip
+ * frame numbers 0 and 1 (0-3 at 59.94) each minute but every tenth. */
+static int64_t es_tc(const uint8_t *b)
+{
+    int drop = b[0] >> 7, h = (b[0] >> 2) & 31,
+        m = ((b[0] & 3) << 4) | (b[1] >> 4),
+        sec = ((b[1] & 7) << 3) | (b[2] >> 5),
+        f = ((b[2] & 31) << 1) | (b[3] >> 7);
+    int nom = (ES.rate_n + ES.rate_d / 2) / ES.rate_d;
+    int64_t frames = ((int64_t)(h * 60 + m) * 60 + sec) * nom + f, mins = h * 60 + m;
+    if (drop && nom % 30 == 0)
+        frames -= (int64_t)(nom / 15) * (mins - mins / 10);
+    return frames * PTS_HZ * ES.rate_d / ES.rate_n;
+}
+
+/* The next packet of a bare video stream: a GOP (with the sequence
+ * header before it, if there is one), or up to ES_PKT bytes of one. */
+static int es_next(rd_t *r, pkt_t *p)
+{
+    uint8_t *b = r->pk;
+    int n = 0, i, seq = -1, pic = 0, gop = -1;
+
+    p->pos = rd_tell(r);
+    while (n < ES_PKT) {
+        int avail, end, cut = -1;
+        if (r->pos >= r->len && !rd_fill(r))
+            break;
+        avail = r->len - r->pos;
+        if (avail > ES_PKT - n)
+            avail = ES_PKT - n;
+        memcpy(b + n, r->buf + r->pos, (size_t)avail);
+        end = n + avail;
+        /* A sequence header or a GOP header ends the packet, but not one
+         * at its start, nor a GOP header right after the sequence header
+         * the packet starts with. */
+        for (i = n > 3 ? n - 3 : 0; i + 3 < end && cut < 0; i++) {
+            int c;
+            if (b[i + 2] != 1 || b[i] || b[i + 1])
+                continue;
+            c = b[i + 3];
+            if (c == 0)
+                pic = 1;
+            else if (c == 0xB3 && i == 0)
+                seq = 0;
+            else if (c == 0xB8 && (i == 0 || (seq == 0 && !pic)))
+                gop = gop < 0 ? i : gop;
+            else if (c == 0xB3 || c == 0xB8)
+                cut = i;
+        }
+        if (cut >= 0) {
+            n = cut;
+            rd_seek(r, p->pos + cut);       /* the next packet starts there */
+            break;
+        }
+        r->pos += avail;
+        n = end;
+    }
+    if (n == 0)
+        return -1;
+    p->id = ES_ID;
+    p->pts = PTS_NONE;
+    p->lpcm = 0;
+    p->data = b;
+    p->len = n;
+    if (gop >= 0 && gop + 8 <= n) {
+        b += gop;
+        if (ES.mode == ES_POS) {
+            p->pts = (int64_t)((double)p->pos * PTS_HZ / ES.byte_rate);
+        } else {
+            p->pts = es_tc(b + 4);
+            ES.tc_bad |= ES.gops && p->pts <= ES.last_tc;
+            ES.last_tc = p->pts;
+            ES.gops++;
+        }
+    }
+    return 0;
+}
+
+/* Picture start codes in a packet */
+static int count_pictures(const pkt_t *p)
+{
+    int i, k = 0;
+    for (i = 0; i + 3 < p->len; i++)
+        if (p->data[i] == 0 && p->data[i + 1] == 0 && p->data[i + 2] == 1 &&
+            p->data[i + 3] == 0)
+            k++;
+    return k;
+}
+
 /* The next packet of any stream. 0, or -1 at the end of the file. */
 static int ps_next(rd_t *r, pkt_t *p)
 {
+    if (r->es)
+        return es_next(r, p);
     for (;;) {
         uint32_t code = 0xffffffff;
         int c, len, i, n;
@@ -480,10 +606,15 @@ static int mp_video(double *pts)
                 /* field pictures: either field may carry the time stamp */
                 if (!(pic->flags & PIC_FLAG_TAGS) && pic2 && (pic2->flags & PIC_FLAG_TAGS))
                     pic = pic2;
-                if (pic->flags & PIC_FLAG_TAGS)
+                if ((pic->flags & PIC_FLAG_TAGS) && !(F.vr->es && M.next_pts != PTS_NONE)) {
                     t = ((int64_t)pic->tag2 << 32) | pic->tag;
-                else
-                    t = M.next_pts;
+                    /* a bare stream: the time is the GOP's (its first picture
+                     * shown); this picture is temporal_reference after it */
+                    if (F.vr->es && ES.mode == ES_TC)
+                        t += (int64_t)pic->temporal_reference * M.frame_dur;
+                } else {
+                    t = M.next_pts;     /* a bare stream: counted from its GOP */
+                }
                 if (t != PTS_NONE)
                     M.next_pts = t + M.frame_dur * (int64_t)(fields ? fields : 2) / 2;
 
@@ -553,6 +684,22 @@ static double mp_seek(double t, double from)
             }
             if (at == 0)
                 break;
+        }
+    }
+    if (F.vr->es && !M.have_seq && pos > 0) {
+        /* a bare stream may have its only sequence header at the start */
+        pkt_t p;
+        rd_seek(F.vr, 0);
+        while (!M.have_seq) {
+            int state = mpeg2_parse(M.dec);
+            if (state == STATE_BUFFER) {
+                if (ps_next_of(F.vr, F.vid, &p) < 0)
+                    break;
+                mpeg2_buffer(M.dec, p.data, p.data + p.len);
+            } else if (state == STATE_SEQUENCE) {
+                M.have_seq = 1;
+                new_sequence();
+            }
         }
     }
     rd_seek(F.vr, pos);
@@ -801,7 +948,7 @@ static int mp_open(const char *path)
 {
     pkt_t p;
     int64_t vpts = PTS_NONE, apts = PTS_NONE, last = PTS_NONE;
-    int best = 0, rank = 9, arate = 0;
+    int best = 0, rank = 9, arate = 0, pics_after = 0;
     long long from;
     const char *what = "";
 
@@ -811,9 +958,34 @@ static int mp_open(const char *path)
         perror(path);
         return -1;
     }
+    if (F.vr->es) {
+        /* a bare video stream: no sound; times from its GOP time codes if
+         * they go up, else from the position at the bytes a second of
+         * its first few MB */
+        uint8_t h[8];
+        long long bytes = 0;
+        int pics = 0;
+        memset(&ES, 0, sizeof(ES));
+        ES.mode = ES_TC;
+        if (rd_read(F.vr, h, 8) == 8)
+            es_rate(h[7] & 15);
+        rd_seek(F.vr, 0);
+        while (ps_next(F.vr, &p) == 0 && p.pos < 8 * 1024 * 1024) {
+            if (vpts == PTS_NONE)
+                vpts = p.pts;
+            pics += count_pictures(&p);
+            bytes = p.pos + p.len;
+        }
+        F.vid = ES_ID;
+        if (ES.tc_bad || vpts == PTS_NONE) {
+            ES.mode = ES_POS;
+            ES.byte_rate = pics ? (double)bytes * ES.rate_n / ES.rate_d / pics : 500000;
+            vpts = 0;
+        }
+    }
 
     /* which streams, and their first time stamps (first 8 MB) */
-    while (ps_next(F.vr, &p) == 0 && p.pos < 8 * 1024 * 1024) {
+    while (!F.vr->es && ps_next(F.vr, &p) == 0 && p.pos < 8 * 1024 * 1024) {
         int r = IS_MPA(p.id) ? 0 : IS_AC3(p.id) ? 1 : IS_LPCM(p.id) ? 2 : 9;
         if (IS_VIDEO(p.id) && !F.vid)
             F.vid = p.id;
@@ -882,13 +1054,21 @@ static int mp_open(const char *path)
     M.info = mpeg2_info(M.dec);
     M.have_seq = 0;
 
-    /* length: the last video time stamp in the last few MB */
+    /* length: the last video time stamp in the last few MB (a bare
+     * stream: its last GOP's time and the pictures after it) */
     from = F.vr->size - 4 * 1024 * 1024;
     rd_seek(F.vr, from < 0 ? 0 : from);
-    while (ps_next(F.vr, &p) == 0)
-        if (p.id == F.vid && p.pts != PTS_NONE && (last == PTS_NONE || p.pts > last))
+    while (ps_next(F.vr, &p) == 0) {
+        if (p.id == F.vid && p.pts != PTS_NONE && (last == PTS_NONE || p.pts > last)) {
             last = p.pts;
-    if (last != PTS_NONE && last > F.base)
+            pics_after = 0;
+        }
+        if (F.vr->es)
+            pics_after += count_pictures(&p);
+    }
+    if (F.vr->es && last != PTS_NONE)
+        VI.duration = pts_to_t(last) + (pics_after ? pics_after : 1) / VI.fps;
+    else if (last != PTS_NONE && last > F.base)
         VI.duration = pts_to_t(last) + 1.0 / VI.fps;
     else                            /* no stamps: guess from the size */
         VI.duration = (double)F.vr->size / (F.byte_rate ? F.byte_rate : 500000);
@@ -907,7 +1087,8 @@ static int mp_open(const char *path)
     what = !F.aid ? "no sound" : IS_MPA(F.aid) ? "MPEG audio" : IS_AC3(F.aid) ? "AC3" : "LPCM";
     fprintf(stderr, "%s: %dx%d %.3f fps MPEG-%d%s, %d:%02d, %s",
             path, VI.width, VI.height, VI.fps, F.mpeg2 ? 2 : 1,
-            F.vr->cdxa ? " (VCD)" : "", (int)VI.duration / 60, (int)VI.duration % 60, what);
+            F.vr->cdxa ? " (VCD)" : !F.vr->es ? "" :
+            ES.mode == ES_TC ? " video stream" : " video stream (no time codes)", (int)VI.duration / 60, (int)VI.duration % 60, what);
     if (F.aid)
         fprintf(stderr, " %d Hz", VI.audio_rate);
     fprintf(stderr, "\n");
@@ -920,7 +1101,10 @@ static int mp_probe(const uint8_t *b, int n, const char *path)
         return 2;                   /* a pack header: a program stream */
     if (n >= 12 && !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "CDXA", 4))
         return 2;                   /* VCD .dat */
-    return has_extension(path, ".mpg .mpeg .mpe .vob .dat .m2p .vro") ? 1 : 0;
+    if (n >= 4 && b[0] == 0 && b[1] == 0 && b[2] == 1 && b[3] == 0xB3)
+        return 2;                   /* a sequence header: a bare video stream */
+    return has_extension(path, ".mpg .mpeg .mpe .vob .dat .m2p .vro"
+                               " .m1v .m2v .mpv") ? 1 : 0;
 }
 
 #ifndef TINYVID_MULTI
