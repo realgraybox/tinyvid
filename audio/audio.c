@@ -30,6 +30,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#if defined(AUDIO_HAVE_OSS) || defined(AUDIO_HAVE_TINYALSA)
+	#include <stdlib.h>
+#endif
 #ifdef AUDIO_HAVE_OSS
 	#include <sys/ioctl.h>
 	#include <sys/soundcard.h>
@@ -241,6 +244,355 @@ void audio_drop(void) {
     audio_close_mode(0);
 }
 
+//Device choice for the device backends (OSS, TinyALSA)
+#if defined(AUDIO_HAVE_OSS) || defined(AUDIO_HAVE_TINYALSA)
+/*
+ * Which sound card to open. In this order:
+ *   1. the environment: AUDIO_TINYALSA_CARD (number or name) and
+ *      AUDIO_TINYALSA_DEVICE, AUDIO_OSS_DEVICE (a path); only that one
+ *   2. the default card in the ALSA configuration (/etc/asound.conf,
+ *      then ~/.asoundrc): defaults.pcm.card/device, or a pcm.!default
+ *      block or string naming a card or "hw:1,0"; what sound wizards
+ *      such as Puppy's write
+ *   3. every playback device that exists, in order
+ * Card names (e.g. PCH) are looked up in /proc/asound.
+ * The paths can be changed at compile time (e.g. for tests).
+ *
+ * Only small C library calls are used here (no sscanf, qsort or
+ * directory reading): in a static build those would bring in far more
+ * code than this whole section.
+ */
+#ifndef AUDIO_ALSA_CONF
+#define AUDIO_ALSA_CONF   "/etc/asound.conf"
+#endif
+#ifndef AUDIO_PROC_ASOUND
+#define AUDIO_PROC_ASOUND "/proc/asound"
+#endif
+#ifndef AUDIO_SND_DIR
+#define AUDIO_SND_DIR     "/dev/snd"
+#endif
+#ifndef AUDIO_DEV_DIR
+#define AUDIO_DEV_DIR     "/dev"
+#endif
+
+#define DEV_MAX 32                  /* devices tried at most */
+#define DEV_CARDS 8                 /* cards looked for: 0..7 */
+#define DEV_DEVICES 32              /* devices looked for per card: 0..31 */
+#define DEV_PATH_MAX 256
+#define DEV_CONF_MAX 65536          /* configuration file size read */
+
+struct dev_id {
+    int card, device;
+};
+
+static int dev_is_number(const char *s) {
+    if (!*s)
+        return 0;
+    for (; *s; s++)
+        if (*s < '0' || *s > '9')
+            return 0;
+    return 1;
+}
+
+/* A string of digits (dev_is_number) to int; large values give 9999. */
+static int dev_number(const char *s) {
+    int v = 0;
+
+    for (; *s >= '0' && *s <= '9'; s++)
+        v = v < 1000 ? v * 10 + (*s - '0') : 9999;
+    return v;
+}
+
+static int dev_exists(const char *path) {
+    return access(path, F_OK) == 0;
+}
+
+/* A card number, or a card name (/proc/asound/NAME -> cardN); -1 if not. */
+static int dev_card_number(const char *s) {
+    char path[DEV_PATH_MAX], link[64];
+    ssize_t n;
+
+    if (dev_is_number(s))
+        return dev_number(s) < 32 ? dev_number(s) : -1;
+    if (!*s || strchr(s, '/') || strlen(s) > 64)
+        return -1;
+    snprintf(path, sizeof(path), "%s/%s", AUDIO_PROC_ASOUND, s);
+    n = readlink(path, link, sizeof(link) - 1);
+    if (n <= 4 || strncmp(link, "card", 4) != 0)
+        return -1;
+    link[n] = '\0';
+    return dev_is_number(link + 4) && dev_number(link + 4) < 32 ? dev_number(link + 4) : -1;
+}
+
+/* "hw:1", "hw:1,0", "plughw:CARD=PCH,DEV=0", "hw:PCH" -> card, device */
+static void dev_parse_hw(const char *s, int *card, int *device) {
+    char item[72];
+    const char *p = strchr(s, ':');
+    size_t n;
+    int field = 0;
+
+    if (!p || (strncmp(s, "hw:", 3) != 0 && strncmp(s, "plughw:", 7) != 0))
+        return;
+    for (p++; *p && field < 2; field++) {
+        n = strcspn(p, ",");
+        if (n >= sizeof(item))
+            return;
+        memcpy(item, p, n);
+        item[n] = '\0';
+        if (field == 0) {
+            int c = dev_card_number(strncmp(item, "CARD=", 5) == 0 ? item + 5 : item);
+            if (c < 0)
+                return;
+            *card = c;
+            *device = 0;
+        } else {
+            const char *d = strncmp(item, "DEV=", 4) == 0 ? item + 4 : item;
+            if (dev_is_number(d))
+                *device = dev_number(d);
+        }
+        p += n;
+        if (*p == ',')
+            p++;
+    }
+}
+
+/*
+ * Next token of an ALSA configuration file: a word, a quoted string
+ * (without its quotes), or one of { } ; , =. 0 at the end.
+ */
+static int dev_token(const char **pp, char *tok, size_t size) {
+    const char *p = *pp;
+    size_t n = 0;
+
+    for (;;) {
+        while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+            p++;
+        if (*p != '#')
+            break;
+        while (*p && *p != '\n')
+            p++;
+    }
+    if (!*p)
+        return 0;
+    if (strchr("{};,=", *p)) {
+        tok[0] = *p++;
+        tok[1] = '\0';
+    } else if (*p == '"' || *p == '\'') {
+        char q = *p++;
+        while (*p && *p != q) {
+            if (n + 1 < size)
+                tok[n++] = *p;
+            p++;
+        }
+        if (*p)
+            p++;
+        tok[n] = '\0';
+    } else {
+        while (*p && !strchr(" \t\r\n{};,=#\"'", *p)) {
+            if (n + 1 < size)
+                tok[n++] = *p;
+            p++;
+        }
+        tok[n] = '\0';
+    }
+    *pp = p;
+    return 1;
+}
+
+/* The value after a key, skipping a "=": 1 if there is one. */
+static int dev_value(const char **pp, char *tok, size_t size) {
+    if (!dev_token(pp, tok, size))
+        return 0;
+    if (strcmp(tok, "=") == 0 && !dev_token(pp, tok, size))
+        return 0;
+    return strchr("{};,", tok[0]) == NULL || tok[1] != '\0';
+}
+
+/* Read one configuration file; later settings win. */
+static void dev_read_conf(const char *path, int *card, int *device) {
+    static char text[DEV_CONF_MAX + 1];
+    char tok[128];
+    const char *p;
+    size_t n;
+    FILE *f = fopen(path, "r");
+
+    if (!f)
+        return;
+    n = fread(text, 1, DEV_CONF_MAX, f);
+    fclose(f);
+    text[n] = '\0';
+    p = text;
+
+    while (dev_token(&p, tok, sizeof(tok))) {
+        if (strcmp(tok, "defaults.pcm.card") == 0) {
+            if (dev_value(&p, tok, sizeof(tok))) {
+                int c = dev_card_number(tok);
+                if (c >= 0) {
+                    *card = c;
+                    *device = *device < 0 ? 0 : *device;
+                }
+            }
+        } else if (strcmp(tok, "defaults.pcm.device") == 0) {
+            if (dev_value(&p, tok, sizeof(tok)) && dev_is_number(tok))
+                *device = dev_number(tok);
+        } else if (strcmp(tok, "pcm.!default") == 0 ||
+                   strcmp(tok, "pcm.default") == 0) {
+            if (!dev_token(&p, tok, sizeof(tok)))
+                break;
+            if (strcmp(tok, "=") == 0 && !dev_token(&p, tok, sizeof(tok)))
+                break;
+            if (strcmp(tok, "{") != 0) {        /* pcm.!default "hw:1,0" */
+                dev_parse_hw(tok, card, device);
+                continue;
+            }
+            /* a block: card N, device N, or a "hw:..." slave */
+            {
+                int depth = 1, c = -1, d = -1;
+
+                while (depth > 0 && dev_token(&p, tok, sizeof(tok))) {
+                    if (strcmp(tok, "{") == 0) {
+                        depth++;
+                    } else if (strcmp(tok, "}") == 0) {
+                        depth--;
+                    } else if (strcmp(tok, "card") == 0) {
+                        if (dev_value(&p, tok, sizeof(tok)))
+                            c = dev_card_number(tok);
+                    } else if (strcmp(tok, "device") == 0) {
+                        if (dev_value(&p, tok, sizeof(tok)) && dev_is_number(tok))
+                            d = dev_number(tok);
+                    } else if (strncmp(tok, "hw:", 3) == 0 ||
+                               strncmp(tok, "plughw:", 7) == 0) {
+                        int hc = -1, hd = 0;
+                        dev_parse_hw(tok, &hc, &hd);
+                        if (hc >= 0) {
+                            c = hc;
+                            d = hd;
+                        }
+                    }
+                }
+                if (c >= 0) {
+                    *card = c;
+                    *device = d >= 0 ? d : 0;
+                }
+            }
+        }
+    }
+}
+
+/* The ALSA default card and device; card -1 if none is set. */
+static void dev_alsa_default(int *card, int *device) {
+    char path[DEV_PATH_MAX];
+    const char *home = getenv("HOME");
+
+    *card = -1;
+    *device = -1;
+    dev_read_conf(AUDIO_ALSA_CONF, card, device);
+    if (home && *home) {
+        snprintf(path, sizeof(path), "%s/.asoundrc", home);
+        dev_read_conf(path, card, device);
+    }
+    if (*card >= 0 && *device < 0)
+        *device = 0;
+}
+
+#endif
+
+#ifdef AUDIO_HAVE_TINYALSA
+static int dev_add(struct dev_id *list, int n, int max, int card, int device) {
+    int i;
+
+    if (card < 0 || device < 0 || n >= max)
+        return n;
+    for (i = 0; i < n; i++)
+        if (list[i].card == card && list[i].device == device)
+            return n;
+    list[n].card = card;
+    list[n].device = device;
+    return n + 1;
+}
+
+/* The cards and devices to try, best first. */
+static int tiny_candidates(struct dev_id *list, int max) {
+    const char *env = getenv("AUDIO_TINYALSA_CARD");
+    const char *envdev = getenv("AUDIO_TINYALSA_DEVICE");
+    char path[DEV_PATH_MAX];
+    int n = 0, card, device, c, d;
+
+    if ((env && *env) || (envdev && *envdev)) {
+        card = env && *env ? dev_card_number(env) : 0;
+        device = envdev && dev_is_number(envdev) ? dev_number(envdev) : 0;
+        if (card < 0) {
+            fprintf(stderr, "TinyALSA: AUDIO_TINYALSA_CARD=%s: no such card\n", env);
+            return 0;
+        }
+        return dev_add(list, 0, max, card, device);
+    }
+
+    dev_alsa_default(&card, &device);
+    n = dev_add(list, n, max, card, device);
+
+    /* the playback devices that exist, in order (pcmC<card>D<device>p) */
+    for (c = 0; c < DEV_CARDS; c++)
+        for (d = 0; d < DEV_DEVICES && n < max; d++) {
+            snprintf(path, sizeof(path), "%s/pcmC%dD%dp", AUDIO_SND_DIR, c, d);
+            if (dev_exists(path))
+                n = dev_add(list, n, max, c, d);
+        }
+    if (n == 0)
+        n = dev_add(list, n, max, 0, 0);    /* nothing found: try the first */
+    return n;
+}
+#endif
+
+#ifdef AUDIO_HAVE_OSS
+/* Open the OSS device to use; its path in path. -1 after a message. */
+static int oss_open_device(char *path, size_t size) {
+    const char *env = getenv("AUDIO_OSS_DEVICE");
+    int cards[DEV_CARDS + 2];
+    char first_err[DEV_PATH_MAX + 64] = "";
+    int card, device, nc = 0, i, k, fd;
+
+    if (env && *env) {
+        snprintf(path, size, "%s", env);
+        fd = open(path, O_WRONLY);
+        if (fd < 0)
+            fprintf(stderr, "OSS: open %s: %s\n", path, strerror(errno));
+        return fd;
+    }
+
+    /*
+     * ALSA's OSS emulation: card 0 is /dev/dsp, card N is /dev/dspN.
+     * The configured card first, then /dev/dsp, then the others.
+     */
+    dev_alsa_default(&card, &device);
+    if (card > 0 && card < DEV_CARDS)
+        cards[nc++] = card;
+    for (i = 0; i < DEV_CARDS; i++) {
+        for (k = 0; k < nc && cards[k] != i; k++)
+            ;
+        if (k == nc)
+            cards[nc++] = i;
+    }
+
+    for (i = 0; i < nc; i++) {
+        if (cards[i] == 0)
+            snprintf(path, size, "%s/dsp", AUDIO_DEV_DIR);
+        else
+            snprintf(path, size, "%s/dsp%d", AUDIO_DEV_DIR, cards[i]);
+        if (cards[i] > 0 && !dev_exists(path))
+            continue;
+        fd = open(path, O_WRONLY);
+        if (fd >= 0)
+            return fd;
+        if (!first_err[0])
+            snprintf(first_err, sizeof(first_err), "%s: %s", path, strerror(errno));
+    }
+    fprintf(stderr, "OSS: open %s; AUDIO_OSS_DEVICE chooses the device\n",
+            first_err[0] ? first_err : "/dev/dsp: no device");
+    return -1;
+}
+#endif
+
 //Resampler for the device backends (OSS, TinyALSA)
 #if defined(AUDIO_HAVE_OSS) || defined(AUDIO_HAVE_TINYALSA)
 /*
@@ -343,12 +695,11 @@ static int audio_init_oss(int rate, int channels) {
     int format = AFMT_S16_LE;
     int actual_channels = channels;
     int actual_rate = rate;
+    char path[DEV_PATH_MAX];
 
-    fd = open("/dev/dsp", O_WRONLY);
-    if (fd < 0) {
-        fprintf(stderr, "OSS: open /dev/dsp: %s\n", strerror(errno));
+    fd = oss_open_device(path, sizeof(path));
+    if (fd < 0)
         return -1;
-    }
 
     if (ioctl(fd, SNDCTL_DSP_RESET, 0) < 0)
         goto fail;
@@ -401,11 +752,12 @@ static int audio_init_oss(int rate, int channels) {
     }
 
     if (actual_rate != rate)
-        fprintf(stderr, "Audio: OSS %d Hz (resampled to %d Hz), "
-                "%d channel(s), S16_LE\n", rate, actual_rate, audio_channels);
+        fprintf(stderr, "Audio: OSS %s, %d Hz (resampled to %d Hz), "
+                "%d channel(s), S16_LE\n", path, rate, actual_rate,
+                audio_channels);
     else
-        fprintf(stderr, "Audio: OSS %d Hz, %d channel(s), S16_LE\n",
-                audio_rate, audio_channels);
+        fprintf(stderr, "Audio: OSS %s, %d Hz, %d channel(s), S16_LE\n",
+                path, audio_rate, audio_channels);
     if (oss_frag_bytes > actual_rate * audio_channels * 2 / 10)
         fprintf(stderr, "OSS: the driver uses large fragments (%.0f ms); "
                 "the output delay is higher\n",
@@ -488,9 +840,9 @@ static void audio_close_oss(int drain) {
  * refused, open at a common rate and resample (rs_write) to it.
  */
 
-static char tiny_err[128];         /* first open error, shown if all fail */
+static char tiny_err[160];         /* first open error, shown if all fail */
 
-static struct pcm *tiny_open(int rate, int channels) {
+static struct pcm *tiny_open(int card, int device, int rate, int channels) {
     struct pcm_config config = {
         .channels = (unsigned int)channels,
         .rate = (unsigned int)rate,
@@ -501,12 +853,13 @@ static struct pcm *tiny_open(int rate, int channels) {
         .stop_threshold = 0,
         .silence_threshold = 0
     };
-    struct pcm *p = pcm_open(0, 0, PCM_OUT, &config);
+    struct pcm *p = pcm_open((unsigned int)card, (unsigned int)device,
+                             PCM_OUT, &config);
 
     if (p && !pcm_is_ready(p)) {
         if (!tiny_err[0])
-            snprintf(tiny_err, sizeof(tiny_err), "%d Hz: %s",
-                     rate, pcm_get_error(p));
+            snprintf(tiny_err, sizeof(tiny_err), "hw:%d,%d %d Hz: %s",
+                     card, device, rate, pcm_get_error(p));
         pcm_close(p);
         p = NULL;
     }
@@ -515,21 +868,32 @@ static struct pcm *tiny_open(int rate, int channels) {
 
 static int audio_init_tinyalsa(int rate, int channels) {
     static const int fallback[] = { 48000, 44100 };
-    int out_rate = rate;
+    struct dev_id cand[DEV_MAX];
+    int out_rate = rate, n, k, card = 0, device = 0;
     size_t i;
 
     tiny_err[0] = '\0';
-    tiny_pcm = tiny_open(rate, channels);
-    for (i = 0; !tiny_pcm && channels <= RS_MAX_CHANNELS &&
-                i < sizeof(fallback) / sizeof(fallback[0]); i++) {
-        if (fallback[i] == rate)
-            continue;
-        out_rate = fallback[i];
-        tiny_pcm = tiny_open(out_rate, channels);
+    tiny_pcm = NULL;
+    n = tiny_candidates(cand, DEV_MAX);
+    if (n == 0)
+        return -1;                      /* tiny_candidates said why */
+    for (k = 0; !tiny_pcm && k < n; k++) {
+        card = cand[k].card;
+        device = cand[k].device;
+        out_rate = rate;
+        tiny_pcm = tiny_open(card, device, rate, channels);
+        for (i = 0; !tiny_pcm && channels <= RS_MAX_CHANNELS &&
+                    i < sizeof(fallback) / sizeof(fallback[0]); i++) {
+            if (fallback[i] == rate)
+                continue;
+            out_rate = fallback[i];
+            tiny_pcm = tiny_open(card, device, out_rate, channels);
+        }
     }
     if (!tiny_pcm) {
-        fprintf(stderr, "TinyALSA: could not open device (%s)\n",
-                tiny_err[0] ? tiny_err : "pcm_open failed");
+        fprintf(stderr, "TinyALSA: could not open a device (%s); "
+                "AUDIO_TINYALSA_CARD chooses the card\n",
+                tiny_err[0] ? tiny_err : "no playback device found");
         return -1;
     }
 
@@ -540,11 +904,12 @@ static int audio_init_tinyalsa(int rate, int channels) {
     current_backend = AUDIO_BACKEND_TINYALSA;
 
     if (out_rate != rate)
-        fprintf(stderr, "Audio: TinyALSA %d Hz (resampled to %d Hz), "
-                "%d channel(s), S16_LE\n", rate, out_rate, channels);
+        fprintf(stderr, "Audio: TinyALSA hw:%d,%d, %d Hz (resampled to %d Hz), "
+                "%d channel(s), S16_LE\n", card, device, rate, out_rate,
+                channels);
     else
-        fprintf(stderr, "Audio: TinyALSA %d Hz, %d channel(s), S16_LE\n",
-                rate, channels);
+        fprintf(stderr, "Audio: TinyALSA hw:%d,%d, %d Hz, %d channel(s), "
+                "S16_LE\n", card, device, rate, channels);
 #if defined(AUDIO_DEBUG) || defined(DEBUG_TIMING)
     fprintf(stderr, "DEBUG_TIMING: TinyALSA buffer %u frames = %.1f ms\n",
             pcm_get_buffer_size(tiny_pcm), pcm_get_buffer_size(tiny_pcm) * 1000.0 / out_rate);

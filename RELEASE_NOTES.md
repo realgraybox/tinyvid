@@ -1,4 +1,4 @@
-# tinyvid 1.0
+# tinyvid 1.0.0
 
 The first release of tinyvid: small video players for X11 on Linux, for the
 AVI and MPEG files of the Xvid/DivX, VCD and DVD years. No FFmpeg, nothing
