@@ -66,6 +66,7 @@ static struct {
     int      video, sound;          /* tracks taken */
     int      compressed;            /* 'cmov': compressed movie header */
     uint32_t sound_fmt;             /* a sound format not played, for the message */
+    char     ref_vol[28], ref_file[64];  /* a reference movie's media file */
 } QT;
 
 #define QT_MAX_TABLE (256u << 20)   /* larger is not a real file */
@@ -512,6 +513,7 @@ static void qt_atoms(foff_t start, foff_t end, qtrak_t *t, int depth)
         case QT('m','i','n','f'):
         case QT('s','t','b','l'):
         case QT('e','d','t','s'):
+        case QT('d','i','n','f'):
             if (t)
                 qt_atoms(body, at + size, t, depth + 1);
             break;
@@ -568,6 +570,23 @@ static void qt_atoms(foff_t start, foff_t end, qtrak_t *t, int depth)
                 break;
             case QT('s','t','t','s'):
                 qt_table(&t->stts, body, len, 8, 8);
+                break;
+            case QT('d','r','e','f'):
+                /* A Mac alias to another file (not "self-contained", flag 1):
+                 * a reference movie, its media elsewhere. The alias record:
+                 * the volume's name at 10, the file's at 50 (Pascal). */
+                if (!QT.ref_file[0] && len >= 16 + 12 + 114 &&
+                    (b = qt_load(body, len < 1024 ? len : 1024)) != NULL) {
+                    const uint8_t *e = b + 8, *r = e + 12;
+                    if (be32(e + 4) == QT('a','l','i','s') &&
+                        !(be32(e + 8) & 1) && r[10] < 28 && r[50] < 64) {
+                        memcpy(QT.ref_vol, r + 11, r[10]);
+                        QT.ref_vol[r[10]] = 0;
+                        memcpy(QT.ref_file, r + 51, r[50]);
+                        QT.ref_file[r[50]] = 0;
+                    }
+                    free(b);
+                }
                 break;
             case QT('e','l','s','t'):
                 /* empty edits (media time -1) first, then the first real
@@ -666,6 +685,11 @@ static int qt_open(const char *path)
     }
     if (QT.compressed) {
         fprintf(stderr, "%s: compressed QuickTime movie header, not supported\n", path);
+        return -1;
+    }
+    if (!QT.video && QT.ref_file[0]) {
+        fprintf(stderr, "%s: a QuickTime reference movie; the film is in %s%s%s\n",
+                path, QT.ref_file, QT.ref_vol[0] ? " on " : "", QT.ref_vol);
         return -1;
     }
     if (!moov || !QT.video || !avi.v.n || avi.width <= 0 || avi.height <= 0) {

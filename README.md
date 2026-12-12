@@ -206,7 +206,9 @@ video track and the first sound track become the same chunk lists an AVI
 index gives (`quicktime.c`), so decoding, jumps and timing are as for
 AVI. The start of a track's edit list is applied: the encoder delay of
 MP3 and AC3 and the reordering delay of B-frames, which ffmpeg and others
-write there.
+write there. A reference movie, which only points to its media in another
+file (old Macs showed a Video CD's tracks as such .mov files), gets a
+message naming that file: a VCD's `AVSEQ02.DAT` plays with mpegplay.
 
 ## mpegplay
 
