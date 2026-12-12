@@ -23,6 +23,7 @@
 # Needs: Xvfb, ffmpeg (with libxvid and libmp3lame), python3.
 # aviplay first, then mpegplay.
 # Run from the top directory: sh tests/run.sh
+# BIG=1 sh tests/run.sh also makes and plays a 2.7 GB OpenDML AVI.
 set -e
 make -s aviplay-sim mpegplay-sim
 cc -o tests/xkey tests/xkey.c -lX11
@@ -143,6 +144,124 @@ if [ -f $C/r404.avi ] || ffmpeg -v error -y -f lavfi -i "testsrc2=size=404x304:r
     rm -rf aviplay-sim build-asan   # next run: normal build again
 fi
 
+echo "== aviplay: sound formats, compared with ffmpeg's decoding (SNR) and timed"
+make -s aviplay-sim
+SND="-f lavfi -i testsrc2=size=320x240:rate=25 -f lavfi -i sine=frequency=440:sample_rate=44100,volume=0.5 -t 8 -c:v libxvid -vtag XVID"
+[ -f $C/ac3.avi ] || ffmpeg -v error -y $SND -c:a ac3 -b:a 192k -ac 2 -ar 48000 $C/ac3.avi
+[ -f $C/ac3_51.avi ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 \
+    -f lavfi -i "aevalsrc=0.4*sin(440*2*PI*t)|0.3*sin(660*2*PI*t)|0.2*sin(300*2*PI*t)|0.1*sin(100*2*PI*t)|0.2*sin(800*2*PI*t)|0.2*sin(500*2*PI*t):s=48000:c=5.1" \
+    -t 8 -c:v libxvid -vtag XVID -c:a ac3 -b:a 448k $C/ac3_51.avi
+[ -f $C/ima.avi ] || ffmpeg -v error -y $SND -c:a adpcm_ima_wav -ac 2 $C/ima.avi
+[ -f $C/ima_mono.avi ] || ffmpeg -v error -y $SND -c:a adpcm_ima_wav -ac 1 -ar 22050 $C/ima_mono.avi
+[ -f $C/msadpcm.avi ] || ffmpeg -v error -y $SND -c:a adpcm_ms -ac 2 $C/msadpcm.avi
+[ -f $C/msadpcm_mono.avi ] || ffmpeg -v error -y $SND -c:a adpcm_ms -ac 1 -ar 11025 $C/msadpcm_mono.avi
+[ -f $C/ulaw.avi ] || ffmpeg -v error -y $SND -c:a pcm_mulaw -ac 1 -ar 8000 $C/ulaw.avi
+[ -f $C/alaw.avi ] || ffmpeg -v error -y $SND -c:a pcm_alaw -ac 2 $C/alaw.avi
+for f in ac3 ac3_51 ima ima_mono msadpcm msadpcm_mono ulaw alaw; do
+    echo "== $f.avi"
+    rm -f tests/dump.raw
+    SIM_DUMP=tests/dump.raw timeout 10 ./aviplay-sim $C/$f.avi 2>tests/trace.txt || true
+    grep -v TRACE tests/trace.txt | grep -v SIM
+    ch=$(ffprobe -v error -select_streams a -show_entries stream=channels -of csv=p=0 $C/$f.avi)
+    [ "$ch" -gt 2 ] && ch="2 -ac 2"     # 5.1: ffmpeg's own stereo mixdown
+    ffmpeg -v error -y -i $C/$f.avi -vn -f s16le $(echo "$ch" | cut -s -d' ' -f2-) tests/ref.raw
+    python3 tests/snr.py tests/dump.raw tests/ref.raw ${ch%% *}
+    python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
+done
+echo "== ac3.avi: jumps"
+OPTS="-s 3" play 6 ac3.avi
+rm -f tests/dump.raw tests/ref.raw
+
+if [ "$BIG" = 1 ]; then
+    echo "== OpenDML AVI of 2.7 GB in 3 RIFF parts: from the 2nd and 3rd part, over a"
+    echo "   part boundary, and with its OpenDML index and then idx1 too renamed away"
+    [ -f $C/big_odml.avi ] || ffmpeg -v error -y -f lavfi \
+        -i "testsrc2=size=720x576:rate=25,noise=alls=40:allf=t" \
+        -f lavfi -i "sine=frequency=1000:sample_rate=48000:beep_factor=4" -t 210 \
+        -c:v mpeg4 -q:v 1 -g 250 -bf 1 -vtag XVID -c:a libmp3lame -b:a 128k $C/big_odml.avi
+    for s in 100 190 82; do OPTS="-s $s" play 8 big_odml.avi; done
+    python3 - $C/big_odml.avi <<'EOF2'
+import sys
+f = open(sys.argv[1], 'r+b'); d = f.read(65536); i = d.find(b'indx')
+while i >= 0:
+    f.seek(i); f.write(b'IND_'); i = d.find(b'indx', i + 4)
+EOF2
+    OPTS="-s 190" play 8 big_odml.avi
+    python3 - $C/big_odml.avi <<'EOF2'
+import sys, struct
+f = open(sys.argv[1], 'r+b'); end = 8 + struct.unpack('<I', f.read(8)[4:])[0]
+f.seek(end - (16 << 20)); d = f.read(16 << 20); i = d.rfind(b'idx1')
+f.seek(end - (16 << 20) + i); f.write(b'IDX_')
+EOF2
+    OPTS="-s 190" play 8 big_odml.avi
+    rm -f $C/big_odml.avi       # 2.7 GB; made again next time
+fi
+
+echo "== aviplay: QuickTime (.mov) and MP4: sound against ffmpeg's decoding, timing, jumps"
+# Motion-JPEG too: a player built with MJPEG=1 for this part
+make -s O=build-mjpeg MJPEG=1 aviplay-sim && mkdir -p tests/bin && mv aviplay-sim tests/bin/aviplay-mjpeg-sim
+QV="-f lavfi -i testsrc2=size=320x240:rate=25 -f lavfi -i sine=frequency=1000:sample_rate=44100:beep_factor=4 -t 10"
+qt() { n=$1; shift; [ -f $C/$n ] || ffmpeg -v error -y $QV "$@" $C/$n; }
+qt qt_twos.mov -c:v mpeg4 -q:v 3 -c:a pcm_s16be                    # movie header at the end
+qt qt_divx_sowt.mov -c:v mpeg4 -vtag DIVX -q:v 3 -c:a pcm_s16le -movflags faststart  # glbl
+qt qt_ulaw.mov -c:v mpeg4 -q:v 3 -c:a pcm_mulaw -ar 8000 -ac 1
+qt qt_ima4.mov -c:v mpeg4 -q:v 3 -c:a adpcm_ima_qt -ac 2
+qt qt_mp3.mov -c:v mpeg4 -q:v 3 -c:a libmp3lame -b:a 128k           # edit list: MP3 delay
+qt qt_ac3.mov -c:v mpeg4 -q:v 3 -c:a ac3 -ar 48000 -ac 2
+qt qt_bframes.mov -c:v mpeg4 -q:v 3 -bf 2 -c:a pcm_s16be            # edit list: B-frames
+qt qt_mjpeg_u8.mov -c:v mjpeg -q:v 3 -c:a pcm_u8 -ac 1 -ar 11025
+qt iso_mp4v_mp3.mp4 -c:v mpeg4 -q:v 3 -c:a libmp3lame
+qt qt_vorbis.mov -c:v mpeg4 -vtag DIVX -q:v 3 -c:a libvorbis       # sound not played
+qt h264_aac.mp4 -c:v libx264 -c:a aac                               # refused
+for f in qt_twos.mov qt_divx_sowt.mov qt_ulaw.mov qt_ima4.mov qt_mp3.mov qt_ac3.mov \
+         qt_bframes.mov qt_mjpeg_u8.mov iso_mp4v_mp3.mp4 qt_vorbis.mov h264_aac.mp4; do
+    echo "== $f"
+    rm -f tests/dump.raw
+    SIM_DUMP=tests/dump.raw timeout 12 tests/bin/aviplay-mjpeg-sim $C/$f 2>tests/trace.txt || true
+    grep -v TRACE tests/trace.txt | grep -v SIM
+    if [ -s tests/dump.raw ]; then
+        ch=$(ffprobe -v error -select_streams a:0 -show_entries stream=channels -of csv=p=0 $C/$f | tr -d ,)
+        ffmpeg -v error -y -i $C/$f -vn -f s16le tests/ref.raw
+        python3 tests/snr.py tests/dump.raw tests/ref.raw $ch
+    fi
+    python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0' || true
+done
+for f in qt_ima4.mov qt_bframes.mov qt_mjpeg_u8.mov; do
+    echo "== $f: from 4.5 s"
+    timeout 4 tests/bin/aviplay-mjpeg-sim -s 4.5 $C/$f 2>tests/trace.txt || true
+    python3 tests/analyse.py tests/trace.txt
+done
+echo "== interlaced Motion-JPEG (a JPEG a field, as capture cards): full height, woven"
+if [ ! -f $C/mjpeg_fields.avi ]; then
+    mkdir -p tests/fields
+    for fl in top bottom; do
+        ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 -t 4 -vf field=$fl \
+            -q:v 3 tests/fields/$fl%03d.jpg
+    done
+    python3 - $C/mjpeg_fields.avi <<'EOF2'
+import struct, sys, glob
+W, H = 320, 240
+t = sorted(glob.glob('tests/fields/top*.jpg')); b = sorted(glob.glob('tests/fields/bottom*.jpg'))
+frames = [open(x, 'rb').read() + open(y, 'rb').read() for x, y in zip(t, b)]
+N = len(frames)
+def chunk(i, d): return i + struct.pack('<I', len(d)) + d + (b'\0' if len(d) & 1 else b'')
+def lst(i, d): return b'LIST' + struct.pack('<I', len(d) + 4) + i + d
+avih = struct.pack('<14I', 40000, 0, 0, 0x10, N, 0, 1, 0, W, H, 0, 0, 0, 0)
+strh = b'vidsMJPG' + struct.pack('<IHHIIIIIIIIhhhh', 0, 0, 0, 0, 1, 25, 0, N, 0, 0xFFFFFFFF, 0, 0, 0, W, H)
+strf = struct.pack('<IiiHH4sIiiII', 40, W, H, 1, 24, b'MJPG', W * H * 3, 0, 0, 0, 0)
+movi = b''; idx = b''
+for f in frames:
+    idx += b'00dc' + struct.pack('<III', 0x10, len(movi) + 4, len(f)); movi += chunk(b'00dc', f)
+body = b'AVI ' + lst(b'hdrl', chunk(b'avih', avih) + lst(b'strl', chunk(b'strh', strh) +
+       chunk(b'strf', strf))) + lst(b'movi', movi) + chunk(b'idx1', idx)
+open(sys.argv[1], 'wb').write(b'RIFF' + struct.pack('<I', len(body)) + body)
+EOF2
+    rm -rf tests/fields
+fi
+timeout 3 tests/bin/aviplay-mjpeg-sim $C/mjpeg_fields.avi 2>tests/trace.txt || true
+grep -v TRACE tests/trace.txt | grep -v SIM      # no "picture is 320x120"
+rm -rf tests/dump.raw tests/ref.raw build-mjpeg
+
 echo "== aviplay: two files of different sizes in a row, with subtitles (UTF-8 with"
 echo "   tags and a long line, Windows-1252, UTF-16), resized meanwhile; AddressSanitizer"
 [ -f $C/pal169.avi ] || ffmpeg -v error -y -f lavfi -i "testsrc2=size=720x576:rate=25" \
@@ -158,7 +277,9 @@ open(c + '/pal169.SRT', 'wb').write("1\n00:00:00,100 --> 00:00:04,000\nÅrhus ½
 EOF
 make -s O=build-asan aviplay-sim CFLAGS="-fsanitize=address -fno-omit-frame-pointer -g" \
     LDFLAGS="-fsanitize=address"
-./aviplay-sim -s 17 $C/r404.avi $C/pal169.avi $C/r404.avi 2>tests/trace.txt &
+# from 15 s: the first file lasts 5 s, so the first n comes while it plays
+# (subtitles from 16 s)
+./aviplay-sim -s 15 $C/r404.avi $C/pal169.avi $C/r404.avi 2>tests/trace.txt &
 PLAYER=$!
 sleep 1.5
 for k in x z s s; do
@@ -219,6 +340,51 @@ sleep 2; tests/xkey key Right; sleep 1.5; tests/xkey key Left; sleep 1.5; tests/
 sleep 1.5; tests/xkey key q; wait $PLAYER
 grep 'TRACE seek' tests/trace.txt; python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
 
+echo "== mpegplay: bare video streams (.m1v, .m2v): length, jumps, timing"
+[ -f $M/cif.m1v ] || ffmpeg -v error -y -f lavfi -i testsrc=size=352x288:rate=25 -t 30 \
+    -c:v mpeg1video -b:v 1.2M -g 12 -bf 2 -f mpeg1video $M/cif.m1v
+[ -f $M/hd_df.m2v ] || ffmpeg -v error -y -f lavfi -i testsrc=size=1920x1080:rate=30000/1001 \
+    -t 30 -c:v mpeg2video -b:v 15M -maxrate 20M -bufsize 9M -g 15 -bf 2 \
+    -timecode "00:00:00;00" -f mpeg2video $M/hd_df.m2v
+[ -f $M/longgop_tc10h.m2v ] || ffmpeg -v error -y -f lavfi -i testsrc=size=720x576:rate=25 \
+    -t 40 -c:v mpeg2video -b:v 4M -g 250 -bf 2 -timecode 10:00:00:00 -f mpeg2video \
+    $M/longgop_tc10h.m2v
+# 5 fps: one of the unofficial frame rates (webcam software)
+[ -f $M/cam5.m1v ] || ffmpeg -v error -y -f lavfi -i testsrc=size=352x290:rate=5 -t 23 \
+    -c:v mpeg1video -strict unofficial -b:v 300k -g 7 -f mpeg1video $M/cam5.m1v
+python3 - $M <<'EOF2'
+import sys
+m = sys.argv[1]
+# all GOP time codes zero: timed by the position in the file
+d = bytearray(open(m + '/cif.m1v', 'rb').read()); i = d.find(b'\0\0\1\xb8')
+while i >= 0:
+    d[i + 4] &= 0x80; d[i + 5] = 0x08; d[i + 6] = 0; d[i + 7] &= 0x7f
+    i = d.find(b'\0\0\1\xb8', i + 4)
+open(m + '/cif_notc.m1v', 'wb').write(d)
+# only the first sequence header
+d = open(m + '/longgop_tc10h.m2v', 'rb').read(); out = bytearray(); i = 0; first = True
+while True:
+    j = d.find(b'\0\0\1\xb3', i)
+    if j < 0:
+        out += d[i:]; break
+    k = d.find(b'\0\0\1\xb8', j)
+    out += d[i:k] if first else d[i:j]
+    i = k; first = False
+open(m + '/longgop_1seq.m2v', 'wb').write(out)
+EOF2
+for f in cif.m1v cif_notc.m1v cam5.m1v hd_df.m2v longgop_tc10h.m2v longgop_1seq.m2v; do
+    for s in 0 17.5; do
+        timeout 3 ./mpegplay-sim -s $s $M/$f 2>tests/trace.txt || true
+        [ $s = 0 ] && grep -v TRACE tests/trace.txt | grep -v SIM
+        python3 - $s <<'EOF2'
+import re, sys
+p = [float(m.group(1)) for m in (re.search(r'TRACE pts=(\S+)', l) for l in open('tests/trace.txt')) if m]
+d = sorted(set(round(b - a, 3) for a, b in zip(p, p[1:])))
+print("  from %s s: first picture %.3f, %d pictures, steps %s" % (sys.argv[1], p[0] if p else -1, len(p), d[:3]))
+EOF2
+    done
+done
+
 echo "== mpegplay: controls, two files, under AddressSanitizer"
 rm -f mpegplay-sim
 make -s O=build-asan mpegplay-sim CFLAGS="-fsanitize=address -fno-omit-frame-pointer -g" \
@@ -242,12 +408,15 @@ make -s multi
 cp $M/vcd.mpg tests/clips/mpeg_named.avi
 printf 'not a film\n' > tests/clips/junk.txt
 ./tinyvid -n $C/dx50_pcm.avi tests/clips/mpeg_named.avi tests/clips/junk.txt $M/dvd_ac3.mpg \
-    2>tests/trace.txt &
+    $M/cif.m1v $C/ac3.avi 2>tests/trace.txt &
 PLAYER=$!
-sleep 1.5; tests/xkey key n; sleep 1.5; tests/xkey key n; sleep 1.5; tests/xkey key q
+for i in 1 2 3 4; do sleep 1.5; tests/xkey key n; done; sleep 1.5; tests/xkey key q
 wait $PLAYER || true
 cat tests/trace.txt
 mkdir -p tests/bin
 ln -sf ../../tinyvid tests/bin/mpegplay
 PATH=$PWD/tests/bin:/usr/bin:/bin timeout 3 sh tinyvid.sh -t $M/vcd.dat || true
+echo "== tinyvid.sh: a file tinyvid can't play gets the ffmpeg command"
+ln -sf ../../tinyvid tests/bin/tinyvid
+PATH=$PWD/tests/bin:/usr/bin:/bin timeout 3 sh tinyvid.sh -t tests/clips/junk.txt || true
 rm -rf tests/bin tinyvid tests/clips/mpeg_named.avi tests/clips/junk.txt

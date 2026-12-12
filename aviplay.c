@@ -25,17 +25,31 @@
  *   video: MPEG-4 ASP (Xvid, DivX 4/5, FMP4) through xvidcore,
  *          Motion-JPEG through stb_image when built with WITH_MJPEG
  *   audio: MPEG-1/2 Layer III (minimp3), Layer I/II with WITH_MP2,
- *          uncompressed PCM (8/16 bit, mono/stereo)
+ *          AC3 (liba52) unless built with NO_AC3, uncompressed PCM
+ *          (8/16 bit), u-law and A-law, IMA and Microsoft ADPCM
+ *
+ * OpenDML (AVI 2.0) files of any size are read: all their RIFF parts,
+ * through their own index ('indx' / 'ix##') or by walking the parts.
+ * QuickTime (.mov) files too, unless built with NO_MOV: quicktime.c.
  *
  * This file reads AVI files and decodes them; the window, keys, sound
  * output and clock are tinyvid's shared player (video/player.c).
  */
+#define _XOPEN_SOURCE 500
+#define _POSIX_C_SOURCE 200809L
+#ifndef NO_LFS
+#define _FILE_OFFSET_BITS 64        /* files over 2 GB on 32-bit systems */
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/types.h>
 
 #include <xvid.h>
+#ifndef NO_AC3
+#include "a52.h"
+#endif
 #include "player.h"
 
 #ifndef TINYVID_MULTI               /* in tinyvid, mpegplay.c has minimp3 */
@@ -82,6 +96,42 @@ static uint16_t rd16(const uint8_t *p)
     return (uint16_t)(p[0] | (p[1] << 8));
 }
 
+static long long rd64(const uint8_t *p)
+{
+    return (long long)rd32(p) | ((long long)rd32(p + 4) << 32);
+}
+
+/* big-endian: QuickTime */
+static uint16_t be16(const uint8_t *p)
+{
+    return (uint16_t)(p[0] << 8 | p[1]);
+}
+
+#ifndef NO_MOV
+static uint32_t be32(const uint8_t *p)
+{
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+static long long be64(const uint8_t *p)
+{
+    return (long long)be32(p) << 32 | be32(p + 4);
+}
+#endif
+
+/* File positions are 64-bit (OpenDML files go past 4 GB). */
+typedef long long foff_t;
+
+static int seek_to(FILE *f, foff_t off)
+{
+    return off < 0 ? -1 : fseeko(f, (off_t)off, SEEK_SET);
+}
+
+static foff_t fpos_of(FILE *f)
+{
+    return (foff_t)ftello(f);
+}
+
 #define FCC(a, b, c, d) ((uint32_t)(a) | ((uint32_t)(b) << 8) | \
                          ((uint32_t)(c) << 16) | ((uint32_t)(d) << 24))
 
@@ -91,11 +141,14 @@ static uint16_t rd16(const uint8_t *p)
 
 #define AVIIF_KEYFRAME 0x10
 enum { KEY_NO, KEY_YES, KEY_UNKNOWN };
-enum { VC_NONE, VC_MPEG4, VC_MJPEG, VC_MSMPEG4 };
-enum { AC_NONE, AC_PCM, AC_MPA };
+enum { VC_NONE, VC_MPEG4, VC_MJPEG, VC_MSMPEG4, VC_H264, VC_OTHER };
+enum { AC_NONE, AC_PCM, AC_LAW, AC_MPA, AC_AC3, AC_IMA, AC_MSADPCM, AC_IMA4 };
+#define TAG_IMA4 0x10000            /* Apple IMA4 (QuickTime; no WAVE tag) */
+#define PCM_BE16 1                  /* PCM variants (QuickTime): big-endian */
+#define PCM_S8   2                  /* signed 8-bit */
 
 typedef struct {
-    uint32_t pos;       /* file offset of the payload */
+    foff_t   pos;       /* file offset of the payload */
     uint32_t size;
     uint8_t  key;
 } chunk_t;
@@ -106,12 +159,20 @@ typedef struct {
     uint32_t max;       /* largest chunk */
 } clist_t;
 
+#define MAX_PARTS 64                /* RIFF parts: 1 GB each, so 64 GB */
+
 static struct {
     FILE *f;
-    long  file_size;
-    long  movi_pos, movi_end;       /* contents of LIST movi, after 'movi' */
-    long  idx1_pos;
+    foff_t file_size;
+    foff_t movi_pos, movi_end;      /* contents of LIST movi, after 'movi' */
+    foff_t idx1_pos;
     uint32_t idx1_size;
+    /* OpenDML: the movi lists of all RIFF parts (the first is movi_pos),
+     * and the streams' super indexes ('indx' in their headers) */
+    foff_t part_pos[MAX_PARTS], part_end[MAX_PARTS];
+    int    parts;
+    foff_t v_indx, a_indx;
+    uint32_t v_indx_size, a_indx_size;
     uint32_t avih_us;               /* microseconds per frame from avih */
 
     int vstream, vcodec, width, height;
@@ -121,13 +182,21 @@ static struct {
 
     int astream, acodec;
     int a_tag, a_channels, a_srate, a_bits, a_align;
+    int a_spb;                      /* ADPCM: samples per block */
     uint32_t a_avgbytes, a_scale, a_rate, a_samplesize;
 
     clist_t v, a;
     int64_t *a_start;               /* first sample of each audio chunk */
+
+    int mov;                        /* a QuickTime file */
+    int bottom_first;               /* interlaced MJPEG: the first field is the bottom one */
+    int v_delay;                    /* frames before the first shown (edit list) */
+    uint8_t *v_extra;               /* MPEG-4 stream headers kept apart */
+    int v_extra_len;
+    int a_pcm;                      /* PCM_BE16, PCM_S8 */
 } avi;
 
-static void clist_add(clist_t *l, uint32_t pos, uint32_t size, int key)
+static void clist_add(clist_t *l, foff_t pos, uint32_t size, int key)
 {
     if (l->n == l->cap) {
         l->cap = l->cap ? l->cap * 2 : 4096;
@@ -181,24 +250,44 @@ static int fourcc_in(uint32_t fcc, const char *list)
 static int video_codec_of(uint32_t fcc)
 {
     /* each entry is 4 chars + a separator */
-    if (fourcc_in(fcc, "XVID DIVX DX50 FMP4 MP4V M4S2 DIV5 "))
+    if (fourcc_in(fcc, "XVID DIVX DX50 FMP4 MP4V M4S2 DIV5 SEDG MP4S XVIX RMP4 DM4V "
+                       "UMP4 SMP4 3IV2 BLZ0 GEOX "))
         return VC_MPEG4;
     if (fourcc_in(fcc, "DIV3 DIV4 MP43 MP42 MP41 MPG4 AP41 DIV2 DIV1 "))
         return VC_MSMPEG4;
-    if (fourcc_in(fcc, "MJPG JPEG AVDJ "))
+    if (fourcc_in(fcc, "MJPG JPEG AVDJ MJPA DMB1 IJPG AVRN "))
         return VC_MJPEG;
+    if (fourcc_in(fcc, "H264 X264 AVC1 DAVC VSSH "))
+        return VC_H264;
+    /* other codecs whose names are known: not tried as MPEG-4 */
+    if (fourcc_in(fcc, "CVID DVSD DV25 DV50 DVHD DVSL CDVC IV31 IV32 IV41 IV50 "
+                       "MSVC CRAM WHAM MRLE RLE  HFYU FFV1 MPG1 MPG2 PIM1 "
+                       "H263 I263 M263 U263 WMV1 WMV2 WMV3 WVC1 VP30 VP31 VP50 "
+                       "VP60 VP61 VP62 VP70 TSCC ZMBV CSCD MSZH ZLIB SVQ1 SVQ3 "
+                       "THEO LAGS TM20 ULTI QPEG VCR1 VCR2 AASC FPS1 3IV1 "))
+        return VC_OTHER;
     return VC_NONE;
 }
 
-static void avi_parse_strl(long end, int sidx)
+static void avi_parse_strl(foff_t end, int sidx)
 {
     FILE *f = avi.f;
     uint8_t h[8], b[64];
     int type = 0;
 
-    while (ftell(f) + 8 <= end && fread(h, 1, 8, f) == 8) {
+    while (fpos_of(f) + 8 <= end && fread(h, 1, 8, f) == 8) {
         uint32_t id = rd32(h), sz = rd32(h + 4);
-        long next = ftell(f) + (long)sz + (long)(sz & 1);
+        foff_t next = fpos_of(f) + (foff_t)sz + (foff_t)(sz & 1);
+
+        if (id == FCC('i','n','d','x') && type) {   /* OpenDML super index */
+            if (type == 1) {
+                avi.v_indx = fpos_of(f);
+                avi.v_indx_size = sz;
+            } else {
+                avi.a_indx = fpos_of(f);
+                avi.a_indx_size = sz;
+            }
+        }
         size_t n = sz < sizeof(b) ? sz : sizeof(b);
 
         memset(b, 0, sizeof(b));
@@ -234,36 +323,39 @@ static void avi_parse_strl(long end, int sidx)
             avi.ar_y = (int)(ar & 0xffff);
         } else if (id == FCC('s','t','r','f') && type == 2) {
             avi.a_tag = rd16(b);
+            /* WAVE_FORMAT_EXTENSIBLE: the format is in its SubFormat GUID */
+            if (avi.a_tag == 0xFFFE && n >= 40)
+                avi.a_tag = rd16(b + 24);
             avi.a_channels = rd16(b + 2);
             avi.a_srate = (int)rd32(b + 4);
             avi.a_avgbytes = rd32(b + 8);
             avi.a_align = rd16(b + 12);
             avi.a_bits = rd16(b + 14);
         }
-        if (fseek(f, next, SEEK_SET) != 0)
+        if (seek_to(f, next) != 0)
             return;
     }
 }
 
-static void avi_parse_hdrl(long end)
+static void avi_parse_hdrl(foff_t end)
 {
     FILE *f = avi.f;
     uint8_t h[12];
     int sidx = 0;
 
-    while (ftell(f) + 8 <= end && fread(h, 1, 8, f) == 8) {
+    while (fpos_of(f) + 8 <= end && fread(h, 1, 8, f) == 8) {
         uint32_t id = rd32(h), sz = rd32(h + 4);
-        long start = ftell(f);
-        long next = start + (long)sz + (long)(sz & 1);
+        foff_t start = fpos_of(f);
+        foff_t next = start + (foff_t)sz + (foff_t)(sz & 1);
 
         if (id == FCC('a','v','i','h')) {
             if (fread(h, 1, 4, f) == 4)
                 avi.avih_us = rd32(h);
         } else if (id == FCC('L','I','S','T') && fread(h, 1, 4, f) == 4 &&
                    rd32(h) == FCC('s','t','r','l')) {
-            avi_parse_strl(start + (long)sz, sidx++);
+            avi_parse_strl(start + (foff_t)sz, sidx++);
         }
-        if (fseek(f, next, SEEK_SET) != 0)
+        if (seek_to(f, next) != 0)
             return;
     }
 }
@@ -273,46 +365,47 @@ static int avi_load_idx1(void)
 {
     FILE *f = avi.f;
     uint32_t i, n = avi.idx1_size / 16;
-    long base = -1;
+    foff_t base = -1;
     uint8_t e[16], id[4];
 
     if (!avi.idx1_pos || !n)
         return 0;
 
     /* Offsets are relative to the 'movi' fourcc, or (some muxers) absolute. */
-    fseek(f, avi.idx1_pos, SEEK_SET);
+    seek_to(f, avi.idx1_pos);
     for (i = 0; i < n && i < 64 && base < 0; i++) {
-        long cand[2];
+        foff_t cand[2];
         int k;
         if (fread(e, 1, 16, f) != 16)
             return 0;
         if (!chunk_kind(rd32(e)))
             continue;
-        cand[0] = avi.movi_pos - 4 + (long)rd32(e + 8);
-        cand[1] = (long)rd32(e + 8);
+        cand[0] = avi.movi_pos - 4 + (foff_t)rd32(e + 8);
+        cand[1] = (foff_t)rd32(e + 8);
         for (k = 0; k < 2 && base < 0; k++) {
-            long here = ftell(f);
-            if (fseek(f, cand[k], SEEK_SET) == 0 && fread(id, 1, 4, f) == 4 &&
+            foff_t here = fpos_of(f);
+            if (seek_to(f, cand[k]) == 0 && fread(id, 1, 4, f) == 4 &&
                 rd32(id) == rd32(e))
                 base = k == 0 ? avi.movi_pos - 4 : 0;
-            fseek(f, here, SEEK_SET);
+            seek_to(f, here);
         }
     }
     if (base < 0)
         return 0;
 
-    fseek(f, avi.idx1_pos, SEEK_SET);
+    seek_to(f, avi.idx1_pos);
     for (i = 0; i < n; i++) {
-        uint32_t ck, flags, pos, size;
+        uint32_t ck, flags, size;
+        foff_t pos;
         int kind;
         if (fread(e, 1, 16, f) != 16)
             break;
         ck = rd32(e);
         flags = rd32(e + 4);
-        pos = (uint32_t)(base + (long)rd32(e + 8) + 8);
+        pos = base + (foff_t)rd32(e + 8) + 8;
         size = rd32(e + 12);
         kind = chunk_kind(ck);
-        if (!kind || (long)pos + (long)size > avi.file_size)
+        if (!kind || pos + (foff_t)size > avi.file_size)
             continue;
         if (kind == 1)
             clist_add(&avi.v, pos, size,
@@ -321,30 +414,31 @@ static int avi_load_idx1(void)
             clist_add(&avi.a, pos, size, KEY_YES);
     }
 
-    /* An index without any key frame flag is useless for seeking. */
-    if (avi.v.n) {
-        int k, any = 0;
-        for (k = 0; k < avi.v.n; k++)
-            any |= avi.v.c[k].key == KEY_YES;
-        if (!any)
-            for (k = 0; k < avi.v.n; k++)
-                avi.v.c[k].key = KEY_UNKNOWN;
-    }
     return avi.v.n;
 }
 
-/* No (usable) idx1: walk the movi list. */
-static void avi_scan_movi(void)
+/* An index without any key frame flag is useless for seeking. */
+static void check_keys(void)
+{
+    int k, any = 0;
+    for (k = 0; k < avi.v.n; k++)
+        any |= avi.v.c[k].key == KEY_YES;
+    if (!any)
+        for (k = 0; k < avi.v.n; k++)
+            avi.v.c[k].key = KEY_UNKNOWN;
+}
+
+/* No (usable) index: walk movi list p (0: the first RIFF part's). */
+static int avi_scan_movi(int p)
 {
     FILE *f = avi.f;
-    long pos = avi.movi_pos;
+    foff_t pos = avi.part_pos[p], end = avi.part_end[p];
     uint8_t h[8];
 
-    avi.v.n = avi.a.n = 0;
-    while (pos + 8 <= avi.movi_end) {
+    while (pos + 8 <= end) {
         uint32_t id, sz;
         int kind;
-        if (fseek(f, pos, SEEK_SET) != 0 || fread(h, 1, 8, f) != 8)
+        if (seek_to(f, pos) != 0 || fread(h, 1, 8, f) != 8)
             break;
         id = rd32(h);
         sz = rd32(h + 4);
@@ -352,16 +446,100 @@ static void avi_scan_movi(void)
             pos += 12;
             continue;
         }
-        if (pos + 8 + (long)sz > avi.file_size)
-            break;                          /* truncated file */
+        if (pos + 8 + (foff_t)sz > avi.file_size)
+            return -1;                      /* truncated file */
         kind = chunk_kind(id);
         if (kind == 1)
-            clist_add(&avi.v, (uint32_t)(pos + 8), sz, KEY_UNKNOWN);
+            clist_add(&avi.v, pos + 8, sz, KEY_UNKNOWN);
         else if (kind == 2)
-            clist_add(&avi.a, (uint32_t)(pos + 8), sz, KEY_YES);
-        pos += 8 + (long)sz + (long)(sz & 1);
+            clist_add(&avi.a, pos + 8, sz, KEY_YES);
+        pos += 8 + (foff_t)sz + (foff_t)(sz & 1);
     }
+    return 0;
 }
+
+/* OpenDML: the chunks of one stream from its super index ('indx', at pos,
+ * size bytes), which lists its standard indexes ('ix##' chunks). 0 if
+ * there is no usable index. */
+static int avi_load_indx(foff_t pos, uint32_t size, clist_t *l, int video)
+{
+    FILE *f = avi.f;
+    uint8_t h[24], e[16];
+    uint32_t i, n;
+
+    if (!pos || size < 24 || seek_to(f, pos) != 0 || fread(h, 1, 24, f) != 24)
+        return 0;
+    /* wLongsPerEntry 4, bIndexSubType 0, bIndexType 0: an index of indexes */
+    if (rd16(h) != 4 || h[2] != 0 || h[3] != 0)
+        return 0;
+    n = rd32(h + 4);
+    if (n > (size - 24) / 16)
+        n = (size - 24) / 16;
+    for (i = 0; i < n; i++) {
+        foff_t ix, base;
+        uint32_t k, m;
+        uint8_t s[32];
+        if (seek_to(f, pos + 24 + (foff_t)i * 16) != 0 || fread(e, 1, 16, f) != 16)
+            return 0;
+        ix = rd64(e);
+        /* the 'ix##' chunk: wLongsPerEntry 2, bIndexType 1 (of chunks) */
+        if (seek_to(f, ix) != 0 || fread(s, 1, 32, f) != 32 ||
+            rd16(s + 8) != 2 || s[10] != 0 || s[11] != 1)
+            return 0;
+        m = rd32(s + 12);
+        if (rd32(s + 4) < 24)
+            return 0;
+        if (m > (rd32(s + 4) - 24) / 8)
+            m = (rd32(s + 4) - 24) / 8;
+        base = rd64(s + 20);
+        for (k = 0; k < m; k++) {
+            uint32_t off, sz;
+            foff_t at;
+            if (fread(e, 1, 8, f) != 8)
+                return 0;
+            off = rd32(e);
+            sz = rd32(e + 4);
+            at = base + off;                /* the chunk's data */
+            if (at + (foff_t)(sz & 0x7fffffff) > avi.file_size)
+                continue;                   /* cut off: a truncated file */
+            /* bit 31 of the size: not a key frame */
+            clist_add(l, at, sz & 0x7fffffff,
+                      !video || !(sz & 0x80000000) ? KEY_YES : KEY_NO);
+        }
+    }
+    return l->n;
+}
+
+/* Find the chunks of the streams: the OpenDML index of a file with more
+ * than one RIFF part, else idx1, else the movi lists themselves. */
+static void avi_find_chunks(void)
+{
+    int p;
+
+    if (avi.parts > 1 && avi_load_indx(avi.v_indx, avi.v_indx_size, &avi.v, 1)) {
+        if (avi.astream < 0 || avi_load_indx(avi.a_indx, avi.a_indx_size, &avi.a, 0)) {
+            check_keys();
+            return;
+        }
+    }
+    avi.v.n = avi.a.n = 0;
+    if (avi_load_idx1()) {
+        /* idx1 covers the first part only */
+        for (p = 1; p < avi.parts; p++)
+            if (avi_scan_movi(p) < 0)
+                break;
+        check_keys();
+        return;
+    }
+    avi.v.n = avi.a.n = 0;
+    for (p = 0; p < avi.parts; p++)
+        if (avi_scan_movi(p) < 0)
+            break;
+}
+
+#ifndef NO_MOV
+#include "quicktime.c"
+#endif
 
 static void avi_close(void)
 {
@@ -370,14 +548,17 @@ static void avi_close(void)
     free(avi.v.c);
     free(avi.a.c);
     free(avi.a_start);
+    free(avi.v_extra);
     memset(&avi, 0, sizeof(avi));
 }
+
+static int avi_setup(const char *path);
 
 static int avi_open(const char *path)
 {
     FILE *f;
     uint8_t h[12];
-    long riff_end;
+    foff_t riff_end, at;
 
     avi_close();
     avi.vstream = avi.astream = -1;
@@ -388,50 +569,83 @@ static int avi_open(const char *path)
         return -1;
     }
     avi.f = f;
-    fseek(f, 0, SEEK_END);
-    avi.file_size = ftell(f);
-    fseek(f, 0, SEEK_SET);
+    fseeko(f, 0, SEEK_END);
+    avi.file_size = fpos_of(f);
+    seek_to(f, 0);
 
     if (fread(h, 1, 12, f) != 12 || rd32(h) != FCC('R','I','F','F') ||
         rd32(h + 8) != FCC('A','V','I',' ')) {
+#ifndef NO_MOV
+        if (qt_is(h, 12))
+            return qt_open(path) < 0 ? -1 : avi_setup(path);
+#endif
         fprintf(stderr, "%s: not an AVI file\n", path);
         return -1;
     }
-    riff_end = 8 + (long)rd32(h + 4);
+    riff_end = 8 + (foff_t)rd32(h + 4);
     if (riff_end > avi.file_size)
         riff_end = avi.file_size;
 
-    while (ftell(f) + 8 <= riff_end && fread(h, 1, 8, f) == 8) {
-        uint32_t id = rd32(h), sz = rd32(h + 4);
-        long start = ftell(f);
-        long next = start + (long)sz + (long)(sz & 1);
+    for (;;) {
+        while (fpos_of(f) + 8 <= riff_end && fread(h, 1, 8, f) == 8) {
+            uint32_t id = rd32(h), sz = rd32(h + 4);
+            foff_t start = fpos_of(f);
+            foff_t next = start + (foff_t)sz + (foff_t)(sz & 1);
 
-        if (id == FCC('L','I','S','T') && fread(h + 8, 1, 4, f) == 4) {
-            uint32_t type = rd32(h + 8);
-            if (type == FCC('h','d','r','l'))
-                avi_parse_hdrl(start + (long)sz);
-            else if (type == FCC('m','o','v','i')) {
-                avi.movi_pos = start + 4;
-                avi.movi_end = start + (long)sz;
-                if (avi.movi_end > avi.file_size)
-                    avi.movi_end = avi.file_size;
+            if (id == FCC('L','I','S','T') && fread(h + 8, 1, 4, f) == 4) {
+                uint32_t type = rd32(h + 8);
+                if (type == FCC('h','d','r','l') && !avi.parts)
+                    avi_parse_hdrl(start + (foff_t)sz);
+                else if (type == FCC('m','o','v','i') && avi.parts < MAX_PARTS) {
+                    foff_t end = start + (foff_t)sz;
+                    avi.part_pos[avi.parts] = start + 4;
+                    avi.part_end[avi.parts++] = end < riff_end ? end : riff_end;
+                }
+            } else if (id == FCC('i','d','x','1') && avi.parts == 1) {
+                avi.idx1_pos = start;
+                avi.idx1_size = sz;
             }
-        } else if (id == FCC('i','d','x','1')) {
-            avi.idx1_pos = start;
-            avi.idx1_size = sz;
+            if (seek_to(f, next) != 0)
+                break;
         }
-        if (next <= start - 8 || fseek(f, next, SEEK_SET) != 0)
+        /* OpenDML: more RIFF parts ('AVIX') follow, each with a movi list */
+        at = riff_end + (riff_end & 1);
+        if (!avi.parts || seek_to(f, at) != 0 || fread(h, 1, 12, f) != 12 ||
+            rd32(h) != FCC('R','I','F','F') || rd32(h + 8) != FCC('A','V','I','X'))
             break;
+        riff_end = at + 8 + (foff_t)rd32(h + 4);
+        if (riff_end > avi.file_size)
+            riff_end = avi.file_size;
+    }
+    if (avi.parts) {
+        avi.movi_pos = avi.part_pos[0];
+        avi.movi_end = avi.part_end[0];
     }
 
     if (avi.vstream < 0 || !avi.movi_pos || avi.width <= 0 || avi.height <= 0) {
-        fprintf(stderr, "%s: no video stream found\n", path);
+        fprintf(stderr, "%s: no video stream found%s\n", path,
+                avi.vstream < 0 && avi.astream >= 0 ? ", sound only" : "");
         return -1;
     }
+    return avi_setup(path);
+}
 
+/* After the container (AVI or QuickTime): the codecs, the chunks */
+static int avi_setup(const char *path)
+{
     avi.vcodec = video_codec_of(avi.fourcc);
     if (avi.vcodec == VC_MSMPEG4) {
         fprintf(stderr, "%s: MS-MPEG4 / DivX 3 video (%.4s) is not supported\n",
+                path, (const char *)&avi.fourcc);
+        return -1;
+    }
+    if (avi.vcodec == VC_H264) {
+        fprintf(stderr, "%s: H.264 video (%.4s) is not supported\n",
+                path, (const char *)&avi.fourcc);
+        return -1;
+    }
+    if (avi.vcodec == VC_OTHER || (avi.vcodec == VC_NONE && avi.mov)) {
+        fprintf(stderr, "%s: video codec '%.4s' is not supported\n",
                 path, (const char *)&avi.fourcc);
         return -1;
     }
@@ -440,6 +654,10 @@ static int avi_open(const char *path)
         fprintf(stderr, "%s: Motion-JPEG support was not compiled in (make MJPEG=1)\n", path);
         return -1;
     }
+#endif
+#ifndef NO_MOV
+    if (avi.mov)
+        qt_report(path);
 #endif
     if (avi.vcodec == VC_NONE) {
         fprintf(stderr, "%s: unknown video codec '%.4s', trying MPEG-4\n",
@@ -455,15 +673,36 @@ static int avi_open(const char *path)
         avi.fps = 25;
 
     if (avi.astream >= 0) {
+        int ch = avi.a_channels, al = avi.a_align;
         if (avi.a_tag == 0x0001 && (avi.a_bits == 8 || avi.a_bits == 16) &&
-            avi.a_channels > 0 && avi.a_align > 0)
+            ch > 0 && al >= ch * avi.a_bits / 8)
             avi.acodec = AC_PCM;
+        else if ((avi.a_tag == 0x0006 || avi.a_tag == 0x0007) && ch > 0 && al >= ch)
+            avi.acodec = AC_LAW;            /* A-law, u-law */
         else if (avi.a_tag == 0x0055)
             avi.acodec = AC_MPA;
 #ifdef WITH_MP2
         else if (avi.a_tag == 0x0050)
             avi.acodec = AC_MPA;
 #endif
+#ifndef NO_AC3
+        else if (avi.a_tag == 0x2000)
+            avi.acodec = AC_AC3;
+#endif
+        /* ADPCM: blocks of a_align bytes, a header per channel, then
+         * 4 bits a sample */
+        else if (avi.a_tag == 0x0011 && avi.a_bits == 4 && ch > 0 && ch <= 8 &&
+                 al > 4 * ch && al % (4 * ch) == 0 && al <= 16384) {
+            avi.acodec = AC_IMA;
+            avi.a_spb = (al - 4 * ch) * 2 / ch + 1;
+        } else if (avi.a_tag == 0x0002 && avi.a_bits == 4 && (ch == 1 || ch == 2) &&
+                   al > 7 * ch && al <= 16384) {
+            avi.acodec = AC_MSADPCM;
+            avi.a_spb = (al - 7 * ch) * 2 / ch + 2;
+        } else if (avi.a_tag == TAG_IMA4 && (ch == 1 || ch == 2) && al == 34 * ch) {
+            avi.acodec = AC_IMA4;       /* 64 samples in 34 bytes a channel */
+            avi.a_spb = 64;
+        }
         if (avi.acodec == AC_NONE || avi.a_srate <= 0) {
             fprintf(stderr, "%s: audio format 0x%04x not supported, playing without sound\n",
                     path, avi.a_tag);
@@ -472,23 +711,28 @@ static int avi_open(const char *path)
         }
     }
 
-    if (!avi_load_idx1())
-        avi_scan_movi();
+    if (!avi.mov)
+        avi_find_chunks();
+    else if (avi.astream < 0)
+        avi.a.n = 0;                    /* sound not played */
     if (!avi.v.n) {
         fprintf(stderr, "%s: no video frames\n", path);
         return -1;
     }
 
-    /* Start time (in samples) of every audio chunk, for seeking. */
-    if (avi.a.n) {
+    /* Start time (in samples) of every audio chunk, for seeking
+     * (QuickTime: from its tables already). */
+    if (avi.a.n && !avi.a_start) {
         int k;
         int64_t bytes = 0;
-        int vbr = avi.acodec == AC_MPA && avi.a_samplesize == 0 &&
-                  avi.a_scale && avi.a_rate;
+        int vbr = (avi.acodec == AC_MPA || avi.acodec == AC_AC3) &&
+                  avi.a_samplesize == 0 && avi.a_scale && avi.a_rate;
         avi.a_start = xrealloc(NULL, (size_t)avi.a.n * sizeof(int64_t));
         for (k = 0; k < avi.a.n; k++) {
-            if (avi.acodec == AC_PCM)
+            if (avi.acodec == AC_PCM || avi.acodec == AC_LAW)
                 avi.a_start[k] = bytes / avi.a_align;
+            else if (avi.a_spb)             /* ADPCM: the first whole block */
+                avi.a_start[k] = (bytes + avi.a_align - 1) / avi.a_align * avi.a_spb;
             else if (vbr)
                 avi.a_start[k] = (int64_t)((double)k * avi.a_scale *
                                  avi.a_srate / avi.a_rate + 0.5);
@@ -545,22 +789,68 @@ static void video_set_par(int par, int pw, int ph)
 }
 
 #ifdef WITH_MJPEG
+/* Where the JPEG after the one at bs starts (interlaced Motion-JPEG: one
+ * JPEG a field), or -1: past the first one's headers and its compressed
+ * data (where 0xFF is followed only by 0 or a restart marker), then its
+ * end marker, then any padding. */
+static int mjpeg_next(const uint8_t *bs, int len)
+{
+    int i = 2;
+
+    while (i + 4 <= len && bs[i] == 0xFF) {     /* segments up to SOS */
+        int m = bs[i + 1], l = bs[i + 2] << 8 | bs[i + 3];
+        i += 2 + l;
+        if (m == 0xDA)
+            break;
+    }
+    for (; i + 1 < len; i++)
+        if (bs[i] == 0xFF && bs[i + 1] != 0 && (bs[i + 1] < 0xD0 || bs[i + 1] > 0xD7))
+            break;
+    if (i + 1 >= len || bs[i + 1] != 0xD9)
+        return -1;
+    for (i += 2; i + 3 <= len; i++)
+        if (bs[i] == 0xFF && bs[i + 1] == 0xD8 && bs[i + 2] == 0xFF)
+            return i;
+    return -1;
+}
+
 static int mjpeg_decode(const uint8_t *bs, int len)
 {
-    int w, h, n, x, y;
-    uint8_t *rgb = stbi_load_from_memory(bs, len, &w, &h, &n, 3);
+    int w, h, n, x, y, w2 = 0, h2 = 0, H, at;
+    uint8_t *rgb = stbi_load_from_memory(bs, len, &w, &h, &n, 3), *rgb2 = NULL;
 
     if (!rgb)
         return 0;
-    if (w != VI.width || h != VI.height)
-        vid_set_size(w, h);
+    /* Half the height the file gives: fields, the second in the next
+     * JPEG (MJPEG-A, capture cards; Avid's have a few lines more). They
+     * are woven together, or the one there is line-doubled. */
+    H = h;
+    if (h * 2 >= avi.height - 2 && h * 2 <= avi.height + 32 && avi.height > h) {
+        H = avi.height;
+        if ((at = mjpeg_next(bs, len)) > 0) {
+            rgb2 = stbi_load_from_memory(bs + at, len - at, &w2, &h2, &n, 3);
+            if (rgb2 && (w2 != w || h2 != h)) {
+                stbi_image_free(rgb2);
+                rgb2 = NULL;
+            }
+        }
+    }
+    if (w != VI.width || H != VI.height)
+        vid_set_size(w, H);
     if (!VF.buf) {
         stbi_image_free(rgb);
+        stbi_image_free(rgb2);
         return 0;
     }
-    for (y = 0; y < h; y++) {
-        const uint8_t *s = rgb + (size_t)y * w * 3;
+    for (y = 0; y < H; y++) {
+        const uint8_t *s;
         uint8_t *d = VF.buf + (size_t)y * VF.stride;
+        if (H == h) {
+            s = rgb + (size_t)y * w * 3;
+        } else {
+            int odd = (y & 1) ^ avi.bottom_first, r = y / 2 < h ? y / 2 : h - 1;
+            s = (odd && rgb2 ? rgb2 : rgb) + (size_t)r * w * 3;
+        }
         for (x = 0; x < w; x++, s += 3) {
             if (VF.format == PIX_BGRA32) {
                 d[4 * x] = s[2];
@@ -577,29 +867,15 @@ static int mjpeg_decode(const uint8_t *bs, int len)
         }
     }
     stbi_image_free(rgb);
+    stbi_image_free(rgb2);
     return 1;
 }
 #endif
 
-/* Decode video chunk i into VF. Returns 1 if it holds a new picture.
- * Before the picture buffers exist, only the stream headers are read. */
-static int video_decode(int i)
+/* MPEG-4 data (with 64 zero bytes after it) to Xvid: 1 if a new picture */
+static int xvid_feed(uint8_t *bs, int len)
 {
-    const chunk_t *c = &avi.v.c[i];
-    uint8_t *bs = V.buf;
-    int len = (int)c->size, got = 0;
-
-    if (!len)
-        return 0;                   /* dropped frame: repeat the last one */
-    if (fseek(avi.f, (long)c->pos, SEEK_SET) != 0 ||
-        fread(V.buf, 1, c->size, avi.f) != c->size)
-        return 0;
-    memset(V.buf + c->size, 0, 64); /* Xvid reads 32 bits at a time */
-
-#ifdef WITH_MJPEG
-    if (avi.vcodec == VC_MJPEG)
-        return mjpeg_decode(V.buf, len);
-#endif
+    int got = 0;
 
     while (len > 1 && !got) {
         xvid_dec_frame_t fr;
@@ -647,6 +923,26 @@ static int video_decode(int i)
     return got;
 }
 
+/* Decode video chunk i into VF. Returns 1 if it holds a new picture.
+ * Before the picture buffers exist, only the stream headers are read. */
+static int video_decode(int i)
+{
+    const chunk_t *c = &avi.v.c[i];
+
+    if (!c->size)
+        return 0;                   /* dropped frame: repeat the last one */
+    if (seek_to(avi.f, c->pos) != 0 ||
+        fread(V.buf, 1, c->size, avi.f) != c->size)
+        return 0;
+    memset(V.buf + c->size, 0, 64); /* Xvid reads 32 bits at a time */
+
+#ifdef WITH_MJPEG
+    if (avi.vcodec == VC_MJPEG)
+        return mjpeg_decode(V.buf, (int)c->size);
+#endif
+    return xvid_feed(V.buf, (int)c->size);
+}
+
 static int video_open(void)
 {
     static int xvid_ready;
@@ -672,6 +968,9 @@ static int video_open(void)
         return -1;
     }
     V.xvid = dc.handle;
+    /* QuickTime keeps the stream headers (VOL) apart: give them first. */
+    if (avi.v_extra_len)
+        xvid_feed(avi.v_extra, avi.v_extra_len);
     /* Read the stream headers (VOL) of the first frame: the real picture
      * size and pixel aspect, and in case the file has them only there. */
     video_decode(0);
@@ -698,7 +997,7 @@ static int video_is_key(int i)
         if (avi.vcodec == VC_MJPEG)
             c->key = c->size ? KEY_YES : KEY_NO;
         else if (c->size > 32 &&   /* not a placeholder / not-coded VOP */
-                 fseek(avi.f, (long)c->pos, SEEK_SET) == 0 &&
+                 seek_to(avi.f, c->pos) == 0 &&
                  fread(b, 1, n, avi.f) == n) {
             for (j = 0; j + 4 < n; j++)
                 if (b[j] == 0 && b[j + 1] == 0 && b[j + 2] == 1 && b[j + 3] == 0xb6) {
@@ -716,7 +1015,8 @@ static int video_is_key(int i)
  * frames before it without showing them). */
 static double avi_seek(double t, double from)
 {
-    int f = (int)(t * avi.fps + 1e-6), cur = (int)(from * avi.fps), k;
+    int d = avi.v_delay;
+    int f = (int)(t * avi.fps + 1e-6) + d, cur = (int)(from * avi.fps) + d, k;
 
     if (f >= avi.v.n) f = avi.v.n - 1;
     if (f < 0) f = 0;
@@ -731,17 +1031,17 @@ static double avi_seek(double t, double from)
         for (j = cur + 1; j < avi.v.n; j++)
             if (video_is_key(j)) {
                 V.next = j;
-                return j / avi.fps;
+                return (j - d) / avi.fps;
             }
     }
-    return f / avi.fps;
+    return (f - d) / avi.fps;
 }
 
 static int avi_video(double *pts)
 {
     if (V.next >= avi.v.n)
         return -1;
-    *pts = V.next / avi.fps;
+    *pts = (V.next - avi.v_delay) / avi.fps;
     return video_decode(V.next++);
 }
 
@@ -752,7 +1052,14 @@ static int avi_video(double *pts)
 static struct {
     int      next;                  /* next audio chunk */
     int64_t  skip;                  /* decoded samples still to discard */
+    int      drop;                  /* ADPCM: bytes before the first whole block */
+    int      in_off;                /* ADPCM: blocks before it in A.in are done */
     mp3dec_t mp3;
+#ifndef NO_AC3
+    a52_state_t *a52;
+#endif
+    int16_t  law[256];              /* u-law / A-law to 16 bit */
+    int      ima4_pred[2], ima4_idx[2], ima4_on;   /* IMA4 across packets */
     uint8_t *in;                    /* compressed input */
     int      in_len, in_cap;
     int16_t *pcm;                   /* decoded, stereo */
@@ -763,7 +1070,7 @@ static struct {
 static int audio_read_chunk(uint8_t *dst)
 {
     const chunk_t *c = &avi.a.c[A.next++];
-    if (fseek(avi.f, (long)c->pos, SEEK_SET) != 0 ||
+    if (seek_to(avi.f, c->pos) != 0 ||
         fread(dst, 1, c->size, avi.f) != c->size)
         return 0;
     return (int)c->size;
@@ -776,12 +1083,201 @@ static int mpa_frame_samples(const mp3dec_frame_info_t *fi)
     return 1152;
 }
 
+/* G.711 u-law and A-law sample values */
+static int ulaw(int u)
+{
+    int t;
+    u = ~u & 0xff;
+    t = (((u & 0x0f) << 3) + 0x84) << ((u & 0x70) >> 4);
+    return (u & 0x80) ? 0x84 - t : t - 0x84;
+}
+
+static int alaw(int a)
+{
+    int t, seg;
+    a ^= 0x55;
+    t = (a & 0x0f) << 4;
+    seg = (a & 0x70) >> 4;
+    if (seg == 0)
+        t += 8;
+    else
+        t = (t + 0x108) << (seg - 1);
+    return (a & 0x80) ? t : -t;
+}
+
+static int16_t clip16(int v)
+{
+    return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+}
+
+/* IMA ADPCM (DVI, WAVE tag 0x0011): one block of a_align bytes into
+ * A.pcm, stereo. A 4-byte header per channel (first sample, step index),
+ * then per channel in turn 4 bytes of 8 samples, low nibble first. */
+static const int16_t ima_steps[89] = {
+        7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37,
+        41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173,
+        190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658,
+        724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066,
+        2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894,
+        6484, 7132, 7845, 8630, 9493, 10442, 11487, 12635, 13899, 15289,
+        16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767
+};
+
+/* One IMA ADPCM sample from 4 bits n */
+static int ima_nibble(int *pred, int *idx, int n)
+{
+    static const int8_t adj[8] = { -1, -1, -1, -1, 2, 4, 6, 8 };
+    int st = ima_steps[*idx], diff = st >> 3;
+    if (n & 1) diff += st >> 2;
+    if (n & 2) diff += st >> 1;
+    if (n & 4) diff += st;
+    *pred = clip16((n & 8) ? *pred - diff : *pred + diff);
+    *idx += adj[n & 7];
+    *idx = *idx < 0 ? 0 : *idx > 88 ? 88 : *idx;
+    return *pred;
+}
+
+static void ima_block(const uint8_t *b, int16_t *o)
+{
+    int nch = avi.a_channels, c, i;
+
+    for (c = 0; c < nch && c < 2; c++) {
+        const uint8_t *h = b + 4 * c, *d = b + 4 * nch + 4 * c;
+        int pred = (int16_t)rd16(h), idx = h[2] > 88 ? 88 : h[2];
+        o[c] = (int16_t)pred;
+        for (i = 1; i < avi.a_spb; i++) {
+            int j = i - 1, n = d[(j / 8) * 4 * nch + (j % 8) / 2];
+            n = (j & 1) ? n >> 4 : n & 15;
+            o[2 * i + c] = (int16_t)ima_nibble(&pred, &idx, n);
+        }
+    }
+    if (nch == 1)
+        for (i = 0; i < avi.a_spb; i++)
+            o[2 * i + 1] = o[2 * i];
+}
+
+/* Apple IMA4 (QuickTime 'ima4'): per channel in turn a 34-byte packet,
+ * a big-endian header (9 bits of predictor, 7 of step index), then 64
+ * samples, low nibble first. */
+static void ima4_block(const uint8_t *b, int16_t *o)
+{
+    int nch = avi.a_channels, c, i;
+
+    for (c = 0; c < nch; c++, b += 34) {
+        int h = be16(b), pred = (int16_t)(h & 0xff80), idx = h & 0x7f;
+        if (idx > 88)
+            idx = 88;
+        /* As Apple's decoder: the state carries on from the last packet;
+         * the header (the predictor rounded to 9 bits) only resyncs it. */
+        if (A.ima4_on && idx == A.ima4_idx[c] && pred - A.ima4_pred[c] <= 0x7f &&
+            A.ima4_pred[c] - pred <= 0x7f)
+            pred = A.ima4_pred[c];
+        for (i = 0; i < 64; i++)
+            o[2 * i + c] = (int16_t)ima_nibble(&pred, &idx,
+                                                   (i & 1) ? b[2 + i / 2] >> 4
+                                                           : b[2 + i / 2] & 15);
+        A.ima4_pred[c] = pred;
+        A.ima4_idx[c] = idx;
+    }
+    A.ima4_on = 1;
+    if (nch == 1)
+        for (i = 0; i < 64; i++)
+            o[2 * i + 1] = o[2 * i];
+}
+
+/* Microsoft ADPCM (WAVE tag 0x0002), mono or stereo: per channel a
+ * predictor number, a step (delta) and the first two samples, then
+ * 4 bits a sample, high nibble first, channels taking turns. */
+static void msadpcm_block(const uint8_t *b, int16_t *o)
+{
+    static const int16_t c1[7] = { 256, 512, 0, 192, 240, 460, 392 };
+    static const int16_t c2[7] = { 0, -256, 0, 64, 0, -208, -232 };
+    static const int16_t adapt[16] = { 230, 230, 230, 230, 307, 409, 512, 614,
+                                       768, 614, 512, 409, 307, 230, 230, 230 };
+    int nch = avi.a_channels, c, i, k;
+    int pr[2], delta[2], s1[2], s2[2];
+    const uint8_t *d = b + 7 * nch;
+
+    for (c = 0; c < nch; c++) {
+        pr[c] = b[c] > 6 ? 0 : b[c];
+        delta[c] = (int16_t)rd16(b + nch + 2 * c);
+        s1[c] = (int16_t)rd16(b + 3 * nch + 2 * c);
+        s2[c] = (int16_t)rd16(b + 5 * nch + 2 * c);
+        o[c] = (int16_t)s2[c];          /* the older sample first */
+        o[2 + c] = (int16_t)s1[c];
+    }
+    for (k = 0; k < (avi.a_spb - 2) * nch; k++) {
+        int n = (k & 1) ? d[k / 2] & 15 : d[k / 2] >> 4;
+        int sn = n >= 8 ? n - 16 : n, p;
+        c = nch == 2 ? (k & 1) : 0;
+        i = 2 + k / nch;
+        p = (s1[c] * c1[pr[c]] + s2[c] * c2[pr[c]]) / 256 + sn * delta[c];
+        s2[c] = s1[c];
+        s1[c] = clip16(p);
+        delta[c] = adapt[n] * delta[c] / 256;
+        if (delta[c] < 16)
+            delta[c] = 16;
+        o[2 * i + c] = (int16_t)s1[c];
+    }
+    if (nch == 1)
+        for (i = 0; i < avi.a_spb; i++)
+            o[2 * i + 1] = o[2 * i];
+}
+
+#ifndef NO_AC3
+static int16_t f2s16(sample_t v)
+{
+    v *= 32767.0f;
+    if (v > 32767.0f) return 32767;
+    if (v < -32768.0f) return -32768;
+    return (int16_t)v;
+}
+
+/* One AC3 frame from A.in into A.pcm (mixed down to stereo). Frames, or
+ * 0 if A.in has none left. */
+static int ac3_decode(void)
+{
+    for (;;) {
+        int flags, rate, br, size, i, j;
+        sample_t level = 1, *s;
+
+        while (A.in_len < 3840 && A.next < avi.a.n)   /* the largest frame */
+            A.in_len += audio_read_chunk(A.in + A.in_len);
+        if (A.in_len < 7)
+            return 0;
+        size = a52_syncinfo(A.in, &flags, &rate, &br);
+        if (!size || size > A.in_len) {
+            if (size > A.in_len && A.next >= avi.a.n)
+                return 0;                   /* a cut-off last frame */
+            A.in_len--;                     /* look for the next sync word */
+            memmove(A.in, A.in + 1, (size_t)A.in_len);
+            continue;
+        }
+        flags = A52_STEREO | A52_ADJUST_LEVEL;
+        i = 0;
+        if (a52_frame(A.a52, A.in, &flags, &level, 0) == 0)
+            for (; i < 6 && a52_block(A.a52) == 0; i++) {
+                s = a52_samples(A.a52);
+                for (j = 0; j < 256; j++) {
+                    A.pcm[2 * (i * 256 + j)] = f2s16(s[j]);
+                    A.pcm[2 * (i * 256 + j) + 1] = f2s16(s[256 + j]);
+                }
+            }
+        if (i < 6)                          /* a broken frame: keep the time line */
+            memset(A.pcm + 2 * i * 256, 0, (size_t)(6 - i) * 256 * 2 * sizeof(int16_t));
+        A.in_len -= size;
+        memmove(A.in, A.in + size, (size_t)A.in_len);
+        return 1536;
+    }
+}
+#endif
+
 /* Decode the next piece of sound into A.pcm. Returns frames, 0 at the end. */
 static int audio_decode_more(void)
 {
     A.pcm_pos = A.pcm_len = 0;
 
-    if (avi.acodec == AC_PCM) {
+    if (avi.acodec == AC_PCM || avi.acodec == AC_LAW) {
         while (A.next < avi.a.n) {
             int bytes = audio_read_chunk(A.in), n = bytes / avi.a_align, k, ch;
             const uint8_t *p = A.in;
@@ -792,8 +1288,10 @@ static int audio_decode_more(void)
             for (k = 0; k < n; k++, p += avi.a_align)
                 for (ch = 0; ch < 2; ch++) {
                     int c = ch < avi.a_channels ? ch : 0;
-                    A.pcm[2 * k + ch] = avi.a_bits == 8
-                        ? (int16_t)((p[c] - 128) << 8)
+                    A.pcm[2 * k + ch] = avi.acodec == AC_LAW ? A.law[p[c]]
+                        : avi.a_bits == 8 ? (int16_t)((avi.a_pcm & PCM_S8 ? p[c] ^ 0x80
+                                                                         : p[c]) - 128) * 256
+                        : avi.a_pcm & PCM_BE16 ? (int16_t)be16(p + 2 * c)
                         : (int16_t)rd16(p + 2 * c);
                 }
             if (n > 0)
@@ -801,6 +1299,45 @@ static int audio_decode_more(void)
         }
         return 0;
     }
+
+    if (avi.acodec == AC_IMA || avi.acodec == AC_MSADPCM || avi.acodec == AC_IMA4) {
+        int al = avi.a_align, frames = 0;
+        /* As many blocks as A.pcm holds (IMA4's have only 64 samples).
+         * A.in holds whole chunks (QuickTime: up to 64 KB); blocks are
+         * taken from A.in_off on, and the rest moved down only to read more */
+        while (frames + avi.a_spb <= A.pcm_cap) {
+            const uint8_t *b;
+            int16_t *o = A.pcm + 2 * frames;
+            if (A.in_len - A.in_off < al + A.drop) {
+                A.in_len -= A.in_off;
+                memmove(A.in, A.in + A.in_off, (size_t)A.in_len);
+                A.in_off = 0;
+                while (A.in_len < al + A.drop && A.next < avi.a.n)
+                    A.in_len += audio_read_chunk(A.in + A.in_len);
+            }
+            if (A.drop && A.in_len - A.in_off >= A.drop) {  /* after a jump */
+                A.in_off += A.drop;
+                A.drop = 0;
+            }
+            if (A.in_len - A.in_off < al)
+                break;                      /* the end (or a cut-off block) */
+            b = A.in + A.in_off;
+            A.in_off += al;
+            if (avi.acodec == AC_IMA)
+                ima_block(b, o);
+            else if (avi.acodec == AC_IMA4)
+                ima4_block(b, o);
+            else
+                msadpcm_block(b, o);
+            frames += avi.a_spb;
+        }
+        return A.pcm_len = frames;
+    }
+
+#ifndef NO_AC3
+    if (avi.acodec == AC_AC3)
+        return A.pcm_len = ac3_decode();
+#endif
 
     for (;;) {
         mp3dec_frame_info_t fi;
@@ -880,6 +1417,15 @@ static void avi_audio_seek(double t)
     if (A.skip < 0)
         A.skip = 0;
     A.in_len = A.pcm_len = A.pcm_pos = 0;
+    A.drop = A.in_off = 0;
+    A.ima4_on = 0;
+    if (avi.a_spb && avi.a.n) {         /* ADPCM: a chunk may start inside a block */
+        int64_t bytes = 0;
+        int k;
+        for (k = 0; k < lo; k++)
+            bytes += avi.a.c[k].size;
+        A.drop = (int)((avi.a_align - bytes % avi.a_align) % avi.a_align);
+    }
     mp3dec_init(&A.mp3);
 }
 
@@ -890,6 +1436,10 @@ static void avi_audio_seek(double t)
 static void avi_close_all(void)
 {
     video_close();
+#ifndef NO_AC3
+    if (A.a52)
+        a52_free(A.a52);
+#endif
     free(A.in);
     free(A.pcm);
     memset(&A, 0, sizeof(A));
@@ -911,20 +1461,37 @@ static int avi_open_all(const char *path)
     dur = avi.v.n / avi.fps;
     VI.duration = dur;
 
-    fprintf(stderr, "%s: %dx%d %.3f fps %.4s, %d frames (%d:%02d)",
-            path, VI.width, VI.height, avi.fps, (const char *)&avi.fourcc,
+    fprintf(stderr, "%s: %dx%d %.3f fps %s%.4s, %d frames (%d:%02d)",
+            path, VI.width, VI.height, avi.fps, avi.mov ? "QuickTime " : "",
+            (const char *)&avi.fourcc,
             avi.v.n, (int)dur / 60, (int)dur % 60);
-    if (avi.acodec != AC_NONE)
-        fprintf(stderr, ", %s %d Hz %d ch", avi.acodec == AC_PCM ? "PCM" : "MPEG audio",
+    if (avi.acodec != AC_NONE) {
+        static const char *const name[] = {
+            "", "PCM", "PCM", "MPEG audio", "AC3", "IMA ADPCM", "MS ADPCM", "IMA4"
+        };
+        fprintf(stderr, ", %s %d Hz %d ch",
+                avi.acodec == AC_LAW ? (avi.a_tag == 7 ? "u-law" : "A-law")
+                                     : name[avi.acodec],
                 avi.a_srate, avi.a_channels);
+    }
     fprintf(stderr, "\n");
 
     if (avi.acodec != AC_NONE && avi.a.n) {
+        int k;
+#ifndef NO_AC3
+        if (avi.acodec == AC_AC3 && !(A.a52 = a52_init(0))) {
+            msg("cannot start the AC3 decoder, playing without sound\n");
+            avi.acodec = AC_NONE;
+            return 0;
+        }
+#endif
         VI.audio_rate = avi.a_srate;
-        A.in_cap = 16384 + (int)avi.a.max;
+        A.in_cap = 32768 + (int)avi.a.max;  /* + up to two ADPCM blocks */
         A.in = xrealloc(NULL, (size_t)A.in_cap);
-        A.pcm_cap = 4608;
+        A.pcm_cap = avi.a_spb > 4608 ? avi.a_spb : 4608;
         A.pcm = xrealloc(NULL, (size_t)A.pcm_cap * 2 * sizeof(int16_t));
+        for (k = 0; k < 256; k++)
+            A.law[k] = (int16_t)(avi.a_tag == 7 ? ulaw(k) : alaw(k));
     }
     return 0;
 }
@@ -933,7 +1500,13 @@ static int avi_probe(const uint8_t *b, int n, const char *path)
 {
     if (n >= 12 && !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "AVI ", 4))
         return 2;
+#ifndef NO_MOV
+    if (qt_is(b, n))
+        return 2;
+    return has_extension(path, ".avi .divx .mov .qt") ? 1 : 0;
+#else
     return has_extension(path, ".avi .divx") ? 1 : 0;
+#endif
 }
 
 #ifndef TINYVID_MULTI

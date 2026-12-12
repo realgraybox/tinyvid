@@ -1,7 +1,9 @@
 # tinyvid - small video players for X11
 #
-#   aviplay   AVI: Xvid/DivX 4/5, MJPEG; MP3, MP2, PCM
-#   mpegplay  MPEG-1/2 program streams (.mpg, .vob, VCD .dat); MP2, AC3, LPCM
+#   aviplay   AVI (OpenDML too), QuickTime .mov: Xvid/DivX 4/5, MJPEG;
+#             MP3, MP2, AC3, PCM, u-law/A-law, IMA/MS ADPCM, IMA4
+#   mpegplay  MPEG-1/2 program streams (.mpg, .vob, VCD .dat) and video
+#             streams (.m1v, .m2v); MP2, AC3, LPCM
 #
 #   make                      both players, native build (dynamic, unless the
 #                             toolchain is i386/uclibc: static by default)
@@ -16,6 +18,9 @@
 #   make MJPEG=1              also play Motion-JPEG AVIs (stb_image, ~+30 KB)
 #   make MP2=1                aviplay: also MPEG-1/2 Layer I/II sound
 #                             (mpegplay always has it)
+#   make AC3=0                aviplay: no AC3 sound (liba52, ~25 KB less;
+#                             mpegplay always has it)
+#   make MOV=0                aviplay: no QuickTime (.mov) files
 #   make SMALL_FONTS=1        on-screen text from the 6x13 font only (~17 KB
 #                             smaller; large screens get it scaled up)
 #   make XSHM=1               MIT-SHM pictures (needs libXext): pictures cost
@@ -44,6 +49,8 @@ VERSION := $(shell cat VERSION)
 
 MJPEG   ?= 0
 MP2     ?= 0
+AC3     ?= 1
+MOV     ?= 1
 XSHM    ?= 0
 SMALL_FONTS ?= 0
 DEBUG   ?= 0
@@ -95,6 +102,12 @@ endif
 ifeq ($(MP2),1)
     CPPFLAGS += -DWITH_MP2
 endif
+ifneq ($(AC3),1)
+    CPPFLAGS += -DNO_AC3
+endif
+ifneq ($(MOV),1)
+    CPPFLAGS += -DNO_MOV
+endif
 ifeq ($(SMALL_FONTS),1)
     CPPFLAGS += -DSMALL_FONTS
 endif
@@ -118,7 +131,7 @@ LDLIBS += $(X11_EXT) $(X11_LIBS) -lm
 
 # The options of this build, kept in $(O)/config: when they change, every
 # object is rebuilt (make STATIC=1 after make, or make release MJPEG=1 ...).
-CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(MP2)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
+CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(MP2)|$(AC3)|$(MOV)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
 CONFIG_STAMP = $(O)/config
 $(shell mkdir -p $(O); echo '$(subst ','',$(CONFIG))' > $(O)/config.new; \
         if cmp -s $(O)/config.new $(O)/config; then rm -f $(O)/config.new; \
@@ -145,13 +158,18 @@ A52_SRCS   = bit_allocate bitstream downmix imdct parse
 MPEG2_LIB  = $(O)/libmpeg2.a
 A52_LIB    = $(O)/liba52.a
 MPEG_INC   = -I./$(MPEG2_DIR)/include -I./$(A52_DIR)/include
+# aviplay: liba52 for AC3 sound, unless AC3=0
+ifeq ($(AC3),1)
+    AVI_A52 = $(A52_LIB)
+endif
+AVI_INC    = -I./$(A52_DIR)/include
 
 # ---------------------------------------------------------------- rules
 .PHONY: all multi clean install install-multi uninstall size sizes release dist
 
 all: $(PLAYERS)
 
-aviplay: $(O)/aviplay.o $(PLAYER_OBJS) $(XVID_LIB) $(CONFIG_STAMP)
+aviplay: $(O)/aviplay.o $(PLAYER_OBJS) $(XVID_LIB) $(AVI_A52) $(CONFIG_STAMP)
 	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $(LINKED) $(LDLIBS)
 
 mpegplay: $(O)/mpegplay.o $(PLAYER_OBJS) $(MPEG2_LIB) $(A52_LIB) $(CONFIG_STAMP)
@@ -161,8 +179,8 @@ $(O)/video/player.o: video/player.c video/player.h audio/audio.h third_party/xbm
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
-$(O)/aviplay.o: aviplay.c video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
-	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
+$(O)/aviplay.o: aviplay.c quicktime.c video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
+	$(CC) $(CPPFLAGS) $(AVI_INC) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
 $(O)/mpegplay.o: mpegplay.c video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(MPEG_INC) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
@@ -196,9 +214,9 @@ tinyvid: $(O)/tinyvid.o $(O)/multi/aviplay.o $(O)/multi/mpegplay.o $(PLAYER_OBJS
 $(O)/tinyvid.o: tinyvid.c video/player.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
-$(O)/multi/aviplay.o: aviplay.c video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP)
+$(O)/multi/aviplay.o: aviplay.c quicktime.c video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
-	$(CC) $(CPPFLAGS) -DTINYVID_MULTI $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
+	$(CC) $(CPPFLAGS) $(AVI_INC) -DTINYVID_MULTI $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
 $(O)/multi/mpegplay.o: mpegplay.c video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
@@ -241,7 +259,7 @@ SHA256SUM ?= sha256sum
 release: $(PLAYERS) tinyvid
 	@VERSION="$(VERSION)" CC="$(CC)" O="$(O)" STATIC="$(STATIC)" UPX="$(UPX)" \
 	 SHA256SUM="$(SHA256SUM)" CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)" \
-	 OPTIONS="STATIC=$(STATIC) XSHM=$(XSHM) MJPEG=$(MJPEG) MP2=$(MP2) SMALL_FONTS=$(SMALL_FONTS) AUDIO=$(strip $(AUDIO))" \
+	 OPTIONS="STATIC=$(STATIC) XSHM=$(XSHM) MJPEG=$(MJPEG) MP2=$(MP2) AC3=$(AC3) MOV=$(MOV) SMALL_FONTS=$(SMALL_FONTS) AUDIO=$(strip $(AUDIO))" \
 	 sh tools/release.sh
 
 # Source archive of what is checked in (git archive), with its .sha256.
@@ -264,9 +282,9 @@ uninstall:
 	cd $(DESTDIR)$(BINDIR) && rm -f $(PLAYERS) tinyvid tinyvid.sh
 
 # Test build: simulated sound device + trace output (see tests/run.sh).
-aviplay-sim: aviplay.c video/player.c video/player.h tests/audio_sim.c $(XVID_LIB)
-	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DTINYVID_TRACE -o $@ \
-		aviplay.c video/player.c tests/audio_sim.c $(XVID_LIB) $(LDBASE) $(LDFLAGS) $(LDLIBS)
+aviplay-sim: aviplay.c quicktime.c video/player.c video/player.h tests/audio_sim.c $(XVID_LIB) $(AVI_A52)
+	$(CC) $(CPPFLAGS) $(AVI_INC) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DTINYVID_TRACE -o $@ \
+		aviplay.c video/player.c tests/audio_sim.c $(XVID_LIB) $(AVI_A52) $(LDBASE) $(LDFLAGS) $(LDLIBS)
 
 mpegplay-sim: mpegplay.c video/player.c video/player.h tests/audio_sim.c $(MPEG2_LIB) $(A52_LIB)
 	$(CC) $(CPPFLAGS) $(MPEG_INC) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DTINYVID_TRACE -o $@ \

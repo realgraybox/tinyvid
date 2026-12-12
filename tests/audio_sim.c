@@ -35,12 +35,17 @@
  *   SIM_STALL  1: takes sound but never plays it (a sound server that can't
  *              open a busy card); a write that would wait fails after 2 s,
  *              like the Pulse backend
+ *   SIM_DUMP   file: everything written, as raw stereo 16-bit samples
+ *              (to compare a decoder's output with ffmpeg's)
  */
 #define _POSIX_C_SOURCE 200809L
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
 #include <time.h>
 #include "audio.h"
+
+static FILE *dump;
 
 static int rate, open_, mode, frag = 1024, bufcap;
 static double drift, last;
@@ -97,6 +102,8 @@ int audio_init_backend(enum audio_backend b, int r, int ch)
     written = played = 0;
     underruns = starving = peak = win_peak = last_peak = win_frames = 0;
     clicks = prev_l = 0;
+    if (!dump && (e = getenv("SIM_DUMP")))
+        dump = fopen(e, "wb");
     last = now();
     open_ = 1;
     return 0;
@@ -134,6 +141,8 @@ int audio_write(const int16_t *pcm, int frames)
     }
     if (written == 0) last = now();
     written += frames;
+    if (dump)
+        fwrite(pcm, sizeof(int16_t), (size_t)(2 * frames), dump);
     return frames;
 }
 
@@ -152,7 +161,6 @@ int audio_queued_frames(void)
 }
 
 int audio_fragment_frames(void) { return mode == 1 ? frag : 0; }
-#include <stdio.h>
 static void report(void)
 {
     if (open_)
