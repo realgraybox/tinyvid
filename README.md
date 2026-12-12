@@ -84,8 +84,8 @@ too; a C library without large file support needs
 `make CFLAGS=-DNO_LFS` (files up to 2 GB then).
 
 Needs only a C compiler (gcc 3.4 or newer) and Xlib. The decoders are
-compiled from `third_party/` (unmodified upstream Xvid 1.3.7, libmpeg2
-0.5.1 and liba52 0.8.0) by this Makefile with the same compiler and flags;
+compiled from `third_party/` (upstream Xvid 1.3.7 with one small fix,
+libmpeg2 0.5.1 and liba52 0.8.0, unmodified) by this Makefile with the same compiler and flags;
 their `configure` scripts are not used (small `config.h` files in
 `third_party/config/` take their place). Plain C, no assembly, so the same
 tree builds for 32- and 64-bit. Unused code (the Xvid encoder, unused audio
@@ -178,7 +178,7 @@ progressive almost always.
 |---|---|
 | files | AVI, and OpenDML (AVI 2.0) of any size: films over 1 GB, captures |
 | | QuickTime `.mov` (and MP4 with these codecs); not with `make MOV=0` |
-| video | MPEG-4 ASP: Xvid, DivX 4/5, FMP4 (B-frames and packed bitstreams too) |
+| video | MPEG-4 ASP: Xvid, DivX 4/5, FMP4 (B-frames, packed bitstreams, quarter-pel and GMC too) |
 | | Motion-JPEG with `make MJPEG=1`, interlaced too (a JPEG a field: capture cards, `mjpa`), and without Huffman tables in the frames ("AVI1") |
 | sound | MP3 (CBR and VBR), AC3 (mixed down to stereo; not with `make AC3=0`) |
 | | uncompressed PCM 8/16 bit, u-law, A-law, IMA ADPCM, Microsoft ADPCM |
@@ -333,7 +333,8 @@ manager to test EWMH fullscreen.
     Makefile
     audio/        copy of realgraybox/audio (see audio/SOURCE), zlib; its
                   TinyALSA part (pcm.c, pcm.h, asoundlib.h) BSD-3-Clause
-    third_party/  xvidcore/: Xvid 1.3.7, unpacked and unmodified, GPL-2.0+
+    third_party/  xvidcore/: Xvid 1.3.7, GPL-2.0+; one change, marked
+                  "tinyvid": DivX 5.0 build 413's GMC streams (as ffmpeg)
                   libmpeg2-0.5.1/, a52dec-0.8.0/: libmpeg2 and liba52, as
                   bundled in realgraybox/minidvdplayer, unmodified, GPL-2.0+
                   config/: the config.h files they are built with

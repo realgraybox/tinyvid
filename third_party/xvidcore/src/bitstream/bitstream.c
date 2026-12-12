@@ -932,7 +932,8 @@ BitstreamReadHeaders(Bitstream * bs,
 						if ((x >> (length - 1)) == 0) /* if MSB not set it is negative*/
 							x = - (x ^ ((1 << length) - 1));
 					}
-					READ_MARKER();
+					if (!dec->divx413)	/* tinyvid: DivX 5.0 b413 writes no marker here */
+						READ_MARKER();
 
 					length = bs_get_spritetrajectory(bs);
 					if(length){
@@ -1021,6 +1022,7 @@ BitstreamReadHeaders(Bitstream * bs,
 			if (i >= 2)
 			{
 				dec->packed_mode = (i == 3 && packed == 'p');
+				dec->divx413 = (version == 500 && build == 413);	/* tinyvid */
 				DPRINTF(XVID_DEBUG_HEADER, "divx version=%i, build=%i packed=%i\n",
 						version, build, dec->packed_mode);
 			}

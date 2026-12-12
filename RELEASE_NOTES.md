@@ -23,6 +23,12 @@ nothing beyond Xlib.
 - **Motion-JPEG AVI files without Huffman tables in their frames** (the
   "AVI1" kind: Canon and other cameras, capture tools) play; 1.0 showed
   them black. The JPEG standard's tables are used, as these files expect.
+- **DivX 5.0 files with GMC** (global motion compensation, an option of
+  DivX 5.0 build 413) play; their pictures broke up into blocks. That
+  encoder wrote GMC slightly differently from the standard; the bundled
+  Xvid now reads it as ffmpeg does (a small change, marked in its source).
+- `DIV5`/`DIV6` files are DivX 3, and refused as such; they were tried
+  as DivX 5 and stayed black.
 - **Interlaced Motion-JPEG** (one JPEG a field, as capture cards and
   QuickTime `mjpa` write it) plays at full height, the fields woven
   together; 1.0 showed the first field only, at half height.

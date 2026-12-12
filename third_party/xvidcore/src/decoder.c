@@ -962,9 +962,11 @@ decoder_pframe(DECODER * dec,
 
   if (gmc_warp) {
     /* accuracy: 0==1/2, 1=1/4, 2=1/8, 3=1/16 */
-    generate_GMCparameters( dec->sprite_warping_points,
+    /* tinyvid: DivX 5.0 b413's warping points are not scaled by the accuracy */
+    generate_GMCparameters_shift( dec->sprite_warping_points,
         dec->sprite_warping_accuracy, gmc_warp,
-        dec->width, dec->height, &dec->new_gmc_data);
+        dec->width, dec->height, &dec->new_gmc_data,
+        dec->divx413 ? dec->sprite_warping_accuracy : 0);
 
     /* image warping is done block-based in decoder_mbgmc(), now */
   }
