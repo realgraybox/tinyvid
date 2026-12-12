@@ -20,6 +20,9 @@ nothing beyond Xlib.
   sound. The movie header may be at the start or the end; edit-list
   delays are applied. H.264 and AAC are refused with a message. `make
   MOV=0` leaves it out (~8 KB).
+- **Motion-JPEG AVI files without Huffman tables in their frames** (the
+  "AVI1" kind: Canon and other cameras, capture tools) play; 1.0 showed
+  them black. The JPEG standard's tables are used, as these files expect.
 - **Interlaced Motion-JPEG** (one JPEG a field, as capture cards and
   QuickTime `mjpa` write it) plays at full height, the fields woven
   together; 1.0 showed the first field only, at half height.

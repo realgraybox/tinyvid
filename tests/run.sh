@@ -260,6 +260,41 @@ EOF2
 fi
 timeout 3 tests/bin/aviplay-mjpeg-sim $C/mjpeg_fields.avi 2>tests/trace.txt || true
 grep -v TRACE tests/trace.txt | grep -v SIM      # no "picture is 320x120"
+echo "== Motion-JPEG AVI without Huffman tables in its frames (AVI1: the standard ones)"
+if [ ! -f $C/mjpeg_avi1.avi ]; then
+    ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=15 -f lavfi -i sine=sample_rate=11025 \
+        -t 6 -c:v mjpeg -huffman default -q:v 4 -c:a pcm_u8 -ac 1 tests/clips/dht.avi
+    python3 - tests/clips/dht.avi $C/mjpeg_avi1.avi <<'EOF2'
+import struct, sys
+d = open(sys.argv[1], 'rb').read()
+def strip(j):                       # a frame without its DHT segments
+    out = bytearray(j[:2]); i = 2
+    while i + 4 <= len(j) and j[i] == 0xFF:
+        m = j[i + 1]; l = j[i + 2] << 8 | j[i + 3]
+        if m != 0xC4: out += j[i:i + 2 + l]
+        i += 2 + l
+        if m == 0xDA: break
+    return bytes(out + j[i:])
+def walk(s, e):                     # the same chunks, frames stripped, no idx1
+    o = bytearray(); i = s
+    while i + 8 <= e:
+        t = d[i:i + 4]; n = struct.unpack('<I', d[i + 4:i + 8])[0]
+        if t == b'LIST':
+            inner = walk(i + 12, i + 8 + n)
+            o += b'LIST' + struct.pack('<I', len(inner) + 4) + d[i + 8:i + 12] + inner
+        elif t != b'idx1':
+            p = d[i + 8:i + 8 + n]
+            if t == b'00dc': p = strip(p)
+            o += t + struct.pack('<I', len(p)) + p + (b'\0' if len(p) & 1 else b'')
+        i += 8 + n + (n & 1)
+    return o
+body = b'AVI ' + walk(12, len(d))
+open(sys.argv[2], 'wb').write(b'RIFF' + struct.pack('<I', len(body)) + body)
+EOF2
+    rm -f tests/clips/dht.avi
+fi
+timeout 4 tests/bin/aviplay-mjpeg-sim $C/mjpeg_avi1.avi 2>tests/trace.txt || true
+python3 tests/analyse.py tests/trace.txt         # pictures, not none
 rm -rf tests/dump.raw tests/ref.raw build-mjpeg
 
 echo "== aviplay: two files of different sizes in a row, with subtitles (UTF-8 with"

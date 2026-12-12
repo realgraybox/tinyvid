@@ -179,7 +179,7 @@ progressive almost always.
 | files | AVI, and OpenDML (AVI 2.0) of any size: films over 1 GB, captures |
 | | QuickTime `.mov` (and MP4 with these codecs); not with `make MOV=0` |
 | video | MPEG-4 ASP: Xvid, DivX 4/5, FMP4 (B-frames and packed bitstreams too) |
-| | Motion-JPEG with `make MJPEG=1`, interlaced too (a JPEG a field: capture cards, `mjpa`) |
+| | Motion-JPEG with `make MJPEG=1`, interlaced too (a JPEG a field: capture cards, `mjpa`), and without Huffman tables in the frames ("AVI1") |
 | sound | MP3 (CBR and VBR), AC3 (mixed down to stereo; not with `make AC3=0`) |
 | | uncompressed PCM 8/16 bit, u-law, A-law, IMA ADPCM, Microsoft ADPCM |
 | | QuickTime: PCM (`twos`, `sowt`, `raw `, `lpcm`), Apple IMA4 (`ima4`) |
