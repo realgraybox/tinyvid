@@ -250,10 +250,11 @@ static int fourcc_in(uint32_t fcc, const char *list)
 static int video_codec_of(uint32_t fcc)
 {
     /* each entry is 4 chars + a separator */
-    if (fourcc_in(fcc, "XVID DIVX DX50 FMP4 MP4V M4S2 DIV5 SEDG MP4S XVIX RMP4 DM4V "
+    if (fourcc_in(fcc, "XVID DIVX DX50 FMP4 MP4V M4S2 SEDG MP4S XVIX RMP4 DM4V "
                        "UMP4 SMP4 3IV2 BLZ0 GEOX "))
         return VC_MPEG4;
-    if (fourcc_in(fcc, "DIV3 DIV4 MP43 MP42 MP41 MPG4 AP41 DIV2 DIV1 "))
+    /* DIV5 and DIV6 are DivX 3 too (its "fast motion" names), not DivX 5 */
+    if (fourcc_in(fcc, "DIV3 DIV4 DIV5 DIV6 MP43 MP42 MP41 MPG4 AP41 DIV2 DIV1 "))
         return VC_MSMPEG4;
     if (fourcc_in(fcc, "MJPG JPEG AVDJ MJPA DMB1 IJPG AVRN "))
         return VC_MJPEG;

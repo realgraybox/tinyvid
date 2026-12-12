@@ -36,6 +36,12 @@ void init_GMC(const unsigned int cpu_flags);
  * Warning! It's Accuracy being passed, not 'resolution'!
  */
 
+/* tinyvid: dshift > 0 divides the warping points by 1 << dshift (DivX 5.0
+ * build 413: dshift = accuracy) */
+void generate_GMCparameters_shift(int nb_pts, const int accuracy,
+								 const WARPPOINTS *const pts,
+								 const int width, const int height,
+								 NEW_GMC_DATA *const gmc, const int dshift);
 void generate_GMCparameters(int nb_pts, const int accuracy,
 							const WARPPOINTS *const pts,
 							const int width, const int height,

@@ -618,6 +618,15 @@ void generate_GMCparameters( int nb_pts, const int accuracy,
 								 const int width, const int height,
 								 NEW_GMC_DATA *const gmc)
 {
+	generate_GMCparameters_shift(nb_pts, accuracy, pts, width, height, gmc, 0);
+}
+
+/* tinyvid: dshift divides the warping points by 1 << dshift */
+void generate_GMCparameters_shift( int nb_pts, const int accuracy,
+								 const WARPPOINTS *const pts,
+								 const int width, const int height,
+								 NEW_GMC_DATA *const gmc, const int dshift)
+{
 	gmc->sW = width	<< 4;
 	gmc->sH = height << 4;
 	gmc->accuracy = accuracy;
@@ -640,10 +649,10 @@ void generate_GMCparameters( int nb_pts, const int accuracy,
 	{
 	if (nb_pts==1) {
 		/* store as 4b fixed point */
-		gmc->Uo = pts->duv[0].x << accuracy;
-		gmc->Vo = pts->duv[0].y << accuracy;
-		gmc->Uco = ((pts->duv[0].x>>1) | (pts->duv[0].x&1)) << accuracy;	 /* DIV2RND() */
-		gmc->Vco = ((pts->duv[0].y>>1) | (pts->duv[0].y&1)) << accuracy;	 /* DIV2RND() */
+		gmc->Uo = pts->duv[0].x << (accuracy - dshift);
+		gmc->Vo = pts->duv[0].y << (accuracy - dshift);
+		gmc->Uco = ((pts->duv[0].x>>1) | (pts->duv[0].x&1)) << (accuracy - dshift);	 /* DIV2RND() */
+		gmc->Vco = ((pts->duv[0].y>>1) | (pts->duv[0].y&1)) << (accuracy - dshift);	 /* DIV2RND() */
 	}
 	else {	/* zero points?! */
 		gmc->Uo	= gmc->Vo	= 0;
@@ -659,8 +668,8 @@ void generate_GMCparameters( int nb_pts, const int accuracy,
 	int Alpha = log2bin(width-1);
 	int Ws = 1 << Alpha;
 
-	gmc->dU[0] = 16*Ws + RDIV( 8*Ws*pts->duv[1].x, width );	 /* dU/dx */
-	gmc->dV[0] =		 RDIV( 8*Ws*pts->duv[1].y, width );	 /* dV/dx */
+	gmc->dU[0] = 16*Ws + RDIV( 8*Ws*pts->duv[1].x, width << dshift );	 /* dU/dx */
+	gmc->dV[0] =		 RDIV( 8*Ws*pts->duv[1].y, width << dshift );	 /* dV/dx */
 
 	if (nb_pts==2) {
 		gmc->dU[1] = -gmc->dV[0];	/* -Sin */
@@ -670,8 +679,8 @@ void generate_GMCparameters( int nb_pts, const int accuracy,
 	{
 		const int Beta = log2bin(height-1);
 		const int Hs = 1<<Beta;
-		gmc->dU[1] =		 RDIV( 8*Hs*pts->duv[2].x, height );	 /* dU/dy */
-		gmc->dV[1] = 16*Hs + RDIV( 8*Hs*pts->duv[2].y, height );	 /* dV/dy */
+		gmc->dU[1] =		 RDIV( 8*Hs*pts->duv[2].x, height << dshift );	 /* dU/dy */
+		gmc->dV[1] = 16*Hs + RDIV( 8*Hs*pts->duv[2].y, height << dshift );	 /* dV/dy */
 		if (Beta>Alpha) {
 		gmc->dU[0] <<= (Beta-Alpha);
 		gmc->dV[0] <<= (Beta-Alpha);
@@ -689,10 +698,10 @@ void generate_GMCparameters( int nb_pts, const int accuracy,
 	gmc->dV[0] <<= (16-Alpha - rho);
 	gmc->dV[1] <<= (16-Alpha - rho);
 
-	gmc->Uo	= ( pts->duv[0].x	 <<(16+ accuracy)) + (1<<15);
-	gmc->Vo	= ( pts->duv[0].y	 <<(16+ accuracy)) + (1<<15);
-	gmc->Uco = ((pts->duv[0].x-1)<<(17+ accuracy)) + (1<<17);
-	gmc->Vco = ((pts->duv[0].y-1)<<(17+ accuracy)) + (1<<17);
+	gmc->Uo	= ( pts->duv[0].x	 <<(16+ accuracy - dshift)) + (1<<15);
+	gmc->Vo	= ( pts->duv[0].y	 <<(16+ accuracy - dshift)) + (1<<15);
+	gmc->Uco = ( pts->duv[0].x<<(17+ accuracy - dshift)) - (1<<(17+ accuracy)) + (1<<17);
+	gmc->Vco = ( pts->duv[0].y<<(17+ accuracy - dshift)) - (1<<(17+ accuracy)) + (1<<17);
 	gmc->Uco = (gmc->Uco + gmc->dU[0] + gmc->dU[1])>>2;
 	gmc->Vco = (gmc->Vco + gmc->dV[0] + gmc->dV[1])>>2;
 

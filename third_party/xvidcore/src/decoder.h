@@ -108,6 +108,11 @@ typedef struct
 	/* The bitstream version if it's a Xvid stream */
 	int bs_version;
 
+	/* tinyvid: DivX 5.0 build 413, whose GMC differs from the standard
+	 * (no marker bit between a warping point's x and y; the points are not
+	 * scaled by the warping accuracy), as ffmpeg handles it */
+	int divx413;
+
 	/* image */
 
 	int fixed_dimensions;
