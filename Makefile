@@ -1,7 +1,7 @@
 # tinyvid - small video players for X11
 #
-#   aviplay   AVI (OpenDML too): Xvid/DivX 4/5, MJPEG; MP3, MP2, AC3, PCM,
-#             u-law/A-law, IMA/MS ADPCM
+#   aviplay   AVI (OpenDML too), QuickTime .mov: Xvid/DivX 4/5, MJPEG;
+#             MP3, MP2, AC3, PCM, u-law/A-law, IMA/MS ADPCM, IMA4
 #   mpegplay  MPEG-1/2 program streams (.mpg, .vob, VCD .dat) and video
 #             streams (.m1v, .m2v); MP2, AC3, LPCM
 #
@@ -20,6 +20,7 @@
 #                             (mpegplay always has it)
 #   make AC3=0                aviplay: no AC3 sound (liba52, ~25 KB less;
 #                             mpegplay always has it)
+#   make MOV=0                aviplay: no QuickTime (.mov) files
 #   make SMALL_FONTS=1        on-screen text from the 6x13 font only (~17 KB
 #                             smaller; large screens get it scaled up)
 #   make XSHM=1               MIT-SHM pictures (needs libXext): pictures cost
@@ -49,6 +50,7 @@ VERSION := $(shell cat VERSION)
 MJPEG   ?= 0
 MP2     ?= 0
 AC3     ?= 1
+MOV     ?= 1
 XSHM    ?= 0
 SMALL_FONTS ?= 0
 DEBUG   ?= 0
@@ -103,6 +105,9 @@ endif
 ifneq ($(AC3),1)
     CPPFLAGS += -DNO_AC3
 endif
+ifneq ($(MOV),1)
+    CPPFLAGS += -DNO_MOV
+endif
 ifeq ($(SMALL_FONTS),1)
     CPPFLAGS += -DSMALL_FONTS
 endif
@@ -126,7 +131,7 @@ LDLIBS += $(X11_EXT) $(X11_LIBS) -lm
 
 # The options of this build, kept in $(O)/config: when they change, every
 # object is rebuilt (make STATIC=1 after make, or make release MJPEG=1 ...).
-CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(MP2)|$(AC3)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
+CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(MP2)|$(AC3)|$(MOV)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
 CONFIG_STAMP = $(O)/config
 $(shell mkdir -p $(O); echo '$(subst ','',$(CONFIG))' > $(O)/config.new; \
         if cmp -s $(O)/config.new $(O)/config; then rm -f $(O)/config.new; \
@@ -174,7 +179,7 @@ $(O)/video/player.o: video/player.c video/player.h audio/audio.h third_party/xbm
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
-$(O)/aviplay.o: aviplay.c video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
+$(O)/aviplay.o: aviplay.c quicktime.c video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(AVI_INC) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
 $(O)/mpegplay.o: mpegplay.c video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP) | $(O)
@@ -209,7 +214,7 @@ tinyvid: $(O)/tinyvid.o $(O)/multi/aviplay.o $(O)/multi/mpegplay.o $(PLAYER_OBJS
 $(O)/tinyvid.o: tinyvid.c video/player.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
-$(O)/multi/aviplay.o: aviplay.c video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP)
+$(O)/multi/aviplay.o: aviplay.c quicktime.c video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(AVI_INC) -DTINYVID_MULTI $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
@@ -254,7 +259,7 @@ SHA256SUM ?= sha256sum
 release: $(PLAYERS) tinyvid
 	@VERSION="$(VERSION)" CC="$(CC)" O="$(O)" STATIC="$(STATIC)" UPX="$(UPX)" \
 	 SHA256SUM="$(SHA256SUM)" CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)" \
-	 OPTIONS="STATIC=$(STATIC) XSHM=$(XSHM) MJPEG=$(MJPEG) MP2=$(MP2) AC3=$(AC3) SMALL_FONTS=$(SMALL_FONTS) AUDIO=$(strip $(AUDIO))" \
+	 OPTIONS="STATIC=$(STATIC) XSHM=$(XSHM) MJPEG=$(MJPEG) MP2=$(MP2) AC3=$(AC3) MOV=$(MOV) SMALL_FONTS=$(SMALL_FONTS) AUDIO=$(strip $(AUDIO))" \
 	 sh tools/release.sh
 
 # Source archive of what is checked in (git archive), with its .sha256.
@@ -277,7 +282,7 @@ uninstall:
 	cd $(DESTDIR)$(BINDIR) && rm -f $(PLAYERS) tinyvid tinyvid.sh
 
 # Test build: simulated sound device + trace output (see tests/run.sh).
-aviplay-sim: aviplay.c video/player.c video/player.h tests/audio_sim.c $(XVID_LIB) $(AVI_A52)
+aviplay-sim: aviplay.c quicktime.c video/player.c video/player.h tests/audio_sim.c $(XVID_LIB) $(AVI_A52)
 	$(CC) $(CPPFLAGS) $(AVI_INC) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DTINYVID_TRACE -o $@ \
 		aviplay.c video/player.c tests/audio_sim.c $(XVID_LIB) $(AVI_A52) $(LDBASE) $(LDFLAGS) $(LDLIBS)
 
