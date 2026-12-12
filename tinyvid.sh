@@ -28,7 +28,7 @@
 # The files play one after another; quitting one goes on to the next.
 #
 # The player for each file is the first one found:
-#   .avi .divx                 mpv, mplayer, ffplay, aviplay, tinyvid
+#   .avi .divx .mov .qt        mpv, mplayer, ffplay, aviplay, tinyvid
 #   .mpg .mpeg .vob .dat .m2v ...   mpv, mplayer, ffplay, mpegplay, tinyvid
 #   others (.mp4 .mkv ...)     mpv, mplayer, ffplay, tinyvid
 # aviplay, mpegplay and tinyvid (both in one program) are the small
@@ -85,7 +85,7 @@ for f in "$@"; do
     continue
   fi
   case $(printf '%s' "$f" | tr 'A-Z' 'a-z') in
-    *.avi|*.divx) p=aviplay ;;
+    *.avi|*.divx|*.mov|*.qt) p=aviplay ;;
     *.mpg|*.mpeg|*.mpe|*.vob|*.dat|*.m2p|*.vro|*.m1v|*.m2v|*.mpv) p=mpegplay ;;
     *) p= ;;
   esac

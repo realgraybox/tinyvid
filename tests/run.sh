@@ -197,6 +197,42 @@ EOF2
     rm -f $C/big_odml.avi       # 2.7 GB; made again next time
 fi
 
+echo "== aviplay: QuickTime (.mov) and MP4: sound against ffmpeg's decoding, timing, jumps"
+# Motion-JPEG too: a player built with MJPEG=1 for this part
+make -s O=build-mjpeg MJPEG=1 aviplay-sim && mkdir -p tests/bin && mv aviplay-sim tests/bin/aviplay-mjpeg-sim
+QV="-f lavfi -i testsrc2=size=320x240:rate=25 -f lavfi -i sine=frequency=1000:sample_rate=44100:beep_factor=4 -t 10"
+qt() { n=$1; shift; [ -f $C/$n ] || ffmpeg -v error -y $QV "$@" $C/$n; }
+qt qt_twos.mov -c:v mpeg4 -q:v 3 -c:a pcm_s16be                    # movie header at the end
+qt qt_divx_sowt.mov -c:v mpeg4 -vtag DIVX -q:v 3 -c:a pcm_s16le -movflags faststart  # glbl
+qt qt_ulaw.mov -c:v mpeg4 -q:v 3 -c:a pcm_mulaw -ar 8000 -ac 1
+qt qt_ima4.mov -c:v mpeg4 -q:v 3 -c:a adpcm_ima_qt -ac 2
+qt qt_mp3.mov -c:v mpeg4 -q:v 3 -c:a libmp3lame -b:a 128k           # edit list: MP3 delay
+qt qt_ac3.mov -c:v mpeg4 -q:v 3 -c:a ac3 -ar 48000 -ac 2
+qt qt_bframes.mov -c:v mpeg4 -q:v 3 -bf 2 -c:a pcm_s16be            # edit list: B-frames
+qt qt_mjpeg_u8.mov -c:v mjpeg -q:v 3 -c:a pcm_u8 -ac 1 -ar 11025
+qt iso_mp4v_mp3.mp4 -c:v mpeg4 -q:v 3 -c:a libmp3lame
+qt qt_vorbis.mov -c:v mpeg4 -vtag DIVX -q:v 3 -c:a libvorbis       # sound not played
+qt h264_aac.mp4 -c:v libx264 -c:a aac                               # refused
+for f in qt_twos.mov qt_divx_sowt.mov qt_ulaw.mov qt_ima4.mov qt_mp3.mov qt_ac3.mov \
+         qt_bframes.mov qt_mjpeg_u8.mov iso_mp4v_mp3.mp4 qt_vorbis.mov h264_aac.mp4; do
+    echo "== $f"
+    rm -f tests/dump.raw
+    SIM_DUMP=tests/dump.raw timeout 12 tests/bin/aviplay-mjpeg-sim $C/$f 2>tests/trace.txt || true
+    grep -v TRACE tests/trace.txt | grep -v SIM
+    if [ -s tests/dump.raw ]; then
+        ch=$(ffprobe -v error -select_streams a:0 -show_entries stream=channels -of csv=p=0 $C/$f | tr -d ,)
+        ffmpeg -v error -y -i $C/$f -vn -f s16le tests/ref.raw
+        python3 tests/snr.py tests/dump.raw tests/ref.raw $ch
+    fi
+    python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0' || true
+done
+for f in qt_ima4.mov qt_bframes.mov qt_mjpeg_u8.mov; do
+    echo "== $f: from 4.5 s"
+    timeout 4 tests/bin/aviplay-mjpeg-sim -s 4.5 $C/$f 2>tests/trace.txt || true
+    python3 tests/analyse.py tests/trace.txt
+done
+rm -rf tests/dump.raw tests/ref.raw build-mjpeg
+
 echo "== aviplay: two files of different sizes in a row, with subtitles (UTF-8 with"
 echo "   tags and a long line, Windows-1252, UTF-16), resized meanwhile; AddressSanitizer"
 [ -f $C/pal169.avi ] || ffmpeg -v error -y -f lavfi -i "testsrc2=size=720x576:rate=25" \
