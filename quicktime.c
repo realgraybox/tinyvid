@@ -542,10 +542,13 @@ static void qt_atoms(foff_t start, foff_t end, qtrak_t *t, int depth)
                 }
                 break;
             case QT('h','d','l','r'):
-                /* the first: the media's ('vide', 'soun'); QuickTime has a
-                 * data handler's ('alis') in minf as well */
-                if (!t->handler && len >= 12 && (b = qt_load(body, 12)) != NULL) {
-                    t->handler = be32(b + 8);
+                /* the media handler's ('vide', 'soun'). QuickTime also has
+                 * a data handler's (component type 'dhlr', 'alis'), in
+                 * minf, before or after it. */
+                if (len >= 12 && (b = qt_load(body, 12)) != NULL) {
+                    if (be32(b + 4) != QT('d','h','l','r') &&
+                        (!t->handler || be32(b + 4) == QT('m','h','l','r')))
+                        t->handler = be32(b + 8);
                     free(b);
                 }
                 break;
