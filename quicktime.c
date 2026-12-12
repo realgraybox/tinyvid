@@ -66,7 +66,8 @@ static struct {
     int      video, sound;          /* tracks taken */
     int      compressed;            /* 'cmov': compressed movie header */
     uint32_t sound_fmt;             /* a sound format not played, for the message */
-    char     ref_vol[28], ref_file[64];  /* a reference movie's media file */
+    char     ref_vol[28], ref_file[256];  /* a reference movie's media file or URL */
+    int      ref_url;
 } QT;
 
 #define QT_MAX_TABLE (256u << 20)   /* larger is not a real file */
@@ -244,6 +245,9 @@ static void qt_video(qtrak_t *t)
             avi.v_extra_len = n;
         }
     }
+    /* interlaced: 'fiel' says which field comes first (6, 14: bottom) */
+    if ((a = qt_sd_atom(t, 86, QT('f','i','e','l'), &len)) && len >= 2 && a[0] == 2)
+        avi.bottom_first = a[1] == 6 || a[1] == 14;
     if ((a = qt_sd_atom(t, 86, QT('p','a','s','p'), &len)) && len >= 8 &&
         be32(a) && be32(a + 4)) {
         avi.ar_x = (int)(avi.width * (double)be32(a) / be32(a + 4) + 0.5);
@@ -517,6 +521,27 @@ static void qt_atoms(foff_t start, foff_t end, qtrak_t *t, int depth)
             if (t)
                 qt_atoms(body, at + size, t, depth + 1);
             break;
+        case QT('r','m','r','a'):       /* reference movie: alternatives */
+        case QT('r','m','d','a'):
+            if (!t)
+                qt_atoms(body, at + size, NULL, depth + 1);
+            break;
+        case QT('r','d','r','f'):       /* flags, type, size, the reference */
+            if (!t && !QT.ref_file[0] && size - (body - at) > 12) {
+                foff_t len = size - (body - at);
+                uint8_t *b = qt_load(body, len < 268 ? len : 268);
+                if (b) {
+                    uint32_t n = be32(b + 8);
+                    if (be32(b + 4) == QT('u','r','l',' ') && n > 0 && n < 256 &&
+                        12 + n <= (uint32_t)(len < 268 ? len : 268)) {
+                        memcpy(QT.ref_file, b + 12, n);
+                        QT.ref_file[n] = 0;
+                        QT.ref_url = 1;
+                    }
+                    free(b);
+                }
+            }
+            break;
         case QT('m','v','h','d'):
             if (!t && size - (body - at) >= 24) {
                 uint8_t *b = qt_load(body, 24);
@@ -583,6 +608,7 @@ static void qt_atoms(foff_t start, foff_t end, qtrak_t *t, int depth)
                         memcpy(QT.ref_vol, r + 11, r[10]);
                         QT.ref_vol[r[10]] = 0;
                         memcpy(QT.ref_file, r + 51, r[50]);
+                        QT.ref_url = 0;
                         QT.ref_file[r[50]] = 0;
                     }
                     free(b);
@@ -688,8 +714,13 @@ static int qt_open(const char *path)
         return -1;
     }
     if (!QT.video && QT.ref_file[0]) {
-        fprintf(stderr, "%s: a QuickTime reference movie; the film is in %s%s%s\n",
-                path, QT.ref_file, QT.ref_vol[0] ? " on " : "", QT.ref_vol);
+        fprintf(stderr, "%s: a QuickTime reference movie; the film is %s %s%s%s\n",
+                path, QT.ref_url ? "at" : "in", QT.ref_file,
+                QT.ref_vol[0] ? " on " : "", QT.ref_vol);
+        return -1;
+    }
+    if (!QT.video && (QT.sound || QT.sound_fmt)) {
+        fprintf(stderr, "%s: no video, sound only\n", path);
         return -1;
     }
     if (!moov || !QT.video || !avi.v.n || avi.width <= 0 || avi.height <= 0) {

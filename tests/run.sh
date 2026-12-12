@@ -231,6 +231,35 @@ for f in qt_ima4.mov qt_bframes.mov qt_mjpeg_u8.mov; do
     timeout 4 tests/bin/aviplay-mjpeg-sim -s 4.5 $C/$f 2>tests/trace.txt || true
     python3 tests/analyse.py tests/trace.txt
 done
+echo "== interlaced Motion-JPEG (a JPEG a field, as capture cards): full height, woven"
+if [ ! -f $C/mjpeg_fields.avi ]; then
+    mkdir -p tests/fields
+    for fl in top bottom; do
+        ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 -t 4 -vf field=$fl \
+            -q:v 3 tests/fields/$fl%03d.jpg
+    done
+    python3 - $C/mjpeg_fields.avi <<'EOF2'
+import struct, sys, glob
+W, H = 320, 240
+t = sorted(glob.glob('tests/fields/top*.jpg')); b = sorted(glob.glob('tests/fields/bottom*.jpg'))
+frames = [open(x, 'rb').read() + open(y, 'rb').read() for x, y in zip(t, b)]
+N = len(frames)
+def chunk(i, d): return i + struct.pack('<I', len(d)) + d + (b'\0' if len(d) & 1 else b'')
+def lst(i, d): return b'LIST' + struct.pack('<I', len(d) + 4) + i + d
+avih = struct.pack('<14I', 40000, 0, 0, 0x10, N, 0, 1, 0, W, H, 0, 0, 0, 0)
+strh = b'vidsMJPG' + struct.pack('<IHHIIIIIIIIhhhh', 0, 0, 0, 0, 1, 25, 0, N, 0, 0xFFFFFFFF, 0, 0, 0, W, H)
+strf = struct.pack('<IiiHH4sIiiII', 40, W, H, 1, 24, b'MJPG', W * H * 3, 0, 0, 0, 0)
+movi = b''; idx = b''
+for f in frames:
+    idx += b'00dc' + struct.pack('<III', 0x10, len(movi) + 4, len(f)); movi += chunk(b'00dc', f)
+body = b'AVI ' + lst(b'hdrl', chunk(b'avih', avih) + lst(b'strl', chunk(b'strh', strh) +
+       chunk(b'strf', strf))) + lst(b'movi', movi) + chunk(b'idx1', idx)
+open(sys.argv[1], 'wb').write(b'RIFF' + struct.pack('<I', len(body)) + body)
+EOF2
+    rm -rf tests/fields
+fi
+timeout 3 tests/bin/aviplay-mjpeg-sim $C/mjpeg_fields.avi 2>tests/trace.txt || true
+grep -v TRACE tests/trace.txt | grep -v SIM      # no "picture is 320x120"
 rm -rf tests/dump.raw tests/ref.raw build-mjpeg
 
 echo "== aviplay: two files of different sizes in a row, with subtitles (UTF-8 with"

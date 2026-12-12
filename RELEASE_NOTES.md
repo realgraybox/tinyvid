@@ -20,6 +20,12 @@ nothing beyond Xlib.
   sound. The movie header may be at the start or the end; edit-list
   delays are applied. H.264 and AAC are refused with a message. `make
   MOV=0` leaves it out (~8 KB).
+- **Interlaced Motion-JPEG** (one JPEG a field, as capture cards and
+  QuickTime `mjpa` write it) plays at full height, the fields woven
+  together; 1.0 showed the first field only, at half height.
+- AVI video codecs known not to be MPEG-4 (Cinepak, DV, Indeo, WMV, ...)
+  are refused with a message instead of tried as MPEG-4; Samsung's `SEDG`
+  and other MPEG-4 names, and `IJPG` (JPEG), play.
 - **Bare MPEG-1/2 video streams** (`.m1v`, `.m2v`, `.mpv`; `file` says
   "MPEG sequence"), SD and HD, timed by their GOP time codes so jumps
   are exact; by the position in the file if the time codes are no good.

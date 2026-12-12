@@ -141,7 +141,7 @@ static foff_t fpos_of(FILE *f)
 
 #define AVIIF_KEYFRAME 0x10
 enum { KEY_NO, KEY_YES, KEY_UNKNOWN };
-enum { VC_NONE, VC_MPEG4, VC_MJPEG, VC_MSMPEG4, VC_H264 };
+enum { VC_NONE, VC_MPEG4, VC_MJPEG, VC_MSMPEG4, VC_H264, VC_OTHER };
 enum { AC_NONE, AC_PCM, AC_LAW, AC_MPA, AC_AC3, AC_IMA, AC_MSADPCM, AC_IMA4 };
 #define TAG_IMA4 0x10000            /* Apple IMA4 (QuickTime; no WAVE tag) */
 #define PCM_BE16 1                  /* PCM variants (QuickTime): big-endian */
@@ -189,6 +189,7 @@ static struct {
     int64_t *a_start;               /* first sample of each audio chunk */
 
     int mov;                        /* a QuickTime file */
+    int bottom_first;               /* interlaced MJPEG: the first field is the bottom one */
     int v_delay;                    /* frames before the first shown (edit list) */
     uint8_t *v_extra;               /* MPEG-4 stream headers kept apart */
     int v_extra_len;
@@ -249,14 +250,22 @@ static int fourcc_in(uint32_t fcc, const char *list)
 static int video_codec_of(uint32_t fcc)
 {
     /* each entry is 4 chars + a separator */
-    if (fourcc_in(fcc, "XVID DIVX DX50 FMP4 MP4V M4S2 DIV5 "))
+    if (fourcc_in(fcc, "XVID DIVX DX50 FMP4 MP4V M4S2 DIV5 SEDG MP4S XVIX RMP4 DM4V "
+                       "UMP4 SMP4 3IV2 BLZ0 GEOX "))
         return VC_MPEG4;
     if (fourcc_in(fcc, "DIV3 DIV4 MP43 MP42 MP41 MPG4 AP41 DIV2 DIV1 "))
         return VC_MSMPEG4;
-    if (fourcc_in(fcc, "MJPG JPEG AVDJ MJPA DMB1 "))
+    if (fourcc_in(fcc, "MJPG JPEG AVDJ MJPA DMB1 IJPG AVRN "))
         return VC_MJPEG;
     if (fourcc_in(fcc, "H264 X264 AVC1 DAVC VSSH "))
         return VC_H264;
+    /* other codecs whose names are known: not tried as MPEG-4 */
+    if (fourcc_in(fcc, "CVID DVSD DV25 DV50 DVHD DVSL CDVC IV31 IV32 IV41 IV50 "
+                       "MSVC CRAM WHAM MRLE RLE  HFYU FFV1 MPG1 MPG2 PIM1 "
+                       "H263 I263 M263 U263 WMV1 WMV2 WMV3 WVC1 VP30 VP31 VP50 "
+                       "VP60 VP61 VP62 VP70 TSCC ZMBV CSCD MSZH ZLIB SVQ1 SVQ3 "
+                       "THEO LAGS TM20 ULTI QPEG VCR1 VCR2 AASC FPS1 3IV1 "))
+        return VC_OTHER;
     return VC_NONE;
 }
 
@@ -614,7 +623,8 @@ static int avi_open(const char *path)
     }
 
     if (avi.vstream < 0 || !avi.movi_pos || avi.width <= 0 || avi.height <= 0) {
-        fprintf(stderr, "%s: no video stream found\n", path);
+        fprintf(stderr, "%s: no video stream found%s\n", path,
+                avi.vstream < 0 && avi.astream >= 0 ? ", sound only" : "");
         return -1;
     }
     return avi_setup(path);
@@ -634,7 +644,7 @@ static int avi_setup(const char *path)
                 path, (const char *)&avi.fourcc);
         return -1;
     }
-    if (avi.vcodec == VC_NONE && avi.mov) {     /* Sorenson, Cinepak, ... */
+    if (avi.vcodec == VC_OTHER || (avi.vcodec == VC_NONE && avi.mov)) {
         fprintf(stderr, "%s: video codec '%.4s' is not supported\n",
                 path, (const char *)&avi.fourcc);
         return -1;
@@ -779,22 +789,68 @@ static void video_set_par(int par, int pw, int ph)
 }
 
 #ifdef WITH_MJPEG
+/* Where the JPEG after the one at bs starts (interlaced Motion-JPEG: one
+ * JPEG a field), or -1: past the first one's headers and its compressed
+ * data (where 0xFF is followed only by 0 or a restart marker), then its
+ * end marker, then any padding. */
+static int mjpeg_next(const uint8_t *bs, int len)
+{
+    int i = 2;
+
+    while (i + 4 <= len && bs[i] == 0xFF) {     /* segments up to SOS */
+        int m = bs[i + 1], l = bs[i + 2] << 8 | bs[i + 3];
+        i += 2 + l;
+        if (m == 0xDA)
+            break;
+    }
+    for (; i + 1 < len; i++)
+        if (bs[i] == 0xFF && bs[i + 1] != 0 && (bs[i + 1] < 0xD0 || bs[i + 1] > 0xD7))
+            break;
+    if (i + 1 >= len || bs[i + 1] != 0xD9)
+        return -1;
+    for (i += 2; i + 3 <= len; i++)
+        if (bs[i] == 0xFF && bs[i + 1] == 0xD8 && bs[i + 2] == 0xFF)
+            return i;
+    return -1;
+}
+
 static int mjpeg_decode(const uint8_t *bs, int len)
 {
-    int w, h, n, x, y;
-    uint8_t *rgb = stbi_load_from_memory(bs, len, &w, &h, &n, 3);
+    int w, h, n, x, y, w2 = 0, h2 = 0, H, at;
+    uint8_t *rgb = stbi_load_from_memory(bs, len, &w, &h, &n, 3), *rgb2 = NULL;
 
     if (!rgb)
         return 0;
-    if (w != VI.width || h != VI.height)
-        vid_set_size(w, h);
+    /* Half the height the file gives: fields, the second in the next
+     * JPEG (MJPEG-A, capture cards; Avid's have a few lines more). They
+     * are woven together, or the one there is line-doubled. */
+    H = h;
+    if (h * 2 >= avi.height - 2 && h * 2 <= avi.height + 32 && avi.height > h) {
+        H = avi.height;
+        if ((at = mjpeg_next(bs, len)) > 0) {
+            rgb2 = stbi_load_from_memory(bs + at, len - at, &w2, &h2, &n, 3);
+            if (rgb2 && (w2 != w || h2 != h)) {
+                stbi_image_free(rgb2);
+                rgb2 = NULL;
+            }
+        }
+    }
+    if (w != VI.width || H != VI.height)
+        vid_set_size(w, H);
     if (!VF.buf) {
         stbi_image_free(rgb);
+        stbi_image_free(rgb2);
         return 0;
     }
-    for (y = 0; y < h; y++) {
-        const uint8_t *s = rgb + (size_t)y * w * 3;
+    for (y = 0; y < H; y++) {
+        const uint8_t *s;
         uint8_t *d = VF.buf + (size_t)y * VF.stride;
+        if (H == h) {
+            s = rgb + (size_t)y * w * 3;
+        } else {
+            int odd = (y & 1) ^ avi.bottom_first, r = y / 2 < h ? y / 2 : h - 1;
+            s = (odd && rgb2 ? rgb2 : rgb) + (size_t)r * w * 3;
+        }
         for (x = 0; x < w; x++, s += 3) {
             if (VF.format == PIX_BGRA32) {
                 d[4 * x] = s[2];
@@ -811,6 +867,7 @@ static int mjpeg_decode(const uint8_t *bs, int len)
         }
     }
     stbi_image_free(rgb);
+    stbi_image_free(rgb2);
     return 1;
 }
 #endif

@@ -179,16 +179,19 @@ progressive almost always.
 | files | AVI, and OpenDML (AVI 2.0) of any size: films over 1 GB, captures |
 | | QuickTime `.mov` (and MP4 with these codecs); not with `make MOV=0` |
 | video | MPEG-4 ASP: Xvid, DivX 4/5, FMP4 (B-frames and packed bitstreams too) |
-| | Motion-JPEG with `make MJPEG=1` |
+| | Motion-JPEG with `make MJPEG=1`, interlaced too (a JPEG a field: capture cards, `mjpa`) |
 | sound | MP3 (CBR and VBR), AC3 (mixed down to stereo; not with `make AC3=0`) |
 | | uncompressed PCM 8/16 bit, u-law, A-law, IMA ADPCM, Microsoft ADPCM |
 | | QuickTime: PCM (`twos`, `sowt`, `raw `, `lpcm`), Apple IMA4 (`ima4`) |
 | | MPEG-1/2 Layer I/II with `make MP2=1` |
 
 Not supported: DivX 3 / MS-MPEG4 (`DIV3`, `MP43`, ...), which is a different
-codec from MPEG-4 ASP and refused with a message; DTS sound. In QuickTime
-files: H.264 and the old QuickTime codecs (refused with a message), AAC
-and Vorbis sound (the picture plays without it), compressed movie headers.
+codec from MPEG-4 ASP and refused with a message; DTS sound. Other video
+codecs known by name (Cinepak, DV, Indeo, H.264, WMV, ...) are refused
+with a message; unknown ones are tried as MPEG-4, as many MPEG-4 encoders
+used names of their own. In QuickTime files: H.264 and the old QuickTime
+codecs (refused with a message), AAC and Vorbis sound (the picture plays
+without it), compressed movie headers.
 
 Audio and video are read through the AVI index (`idx1`), each at its own
 pace; without an index, the `movi` list is scanned when the file is opened.
@@ -207,8 +210,9 @@ index gives (`quicktime.c`), so decoding, jumps and timing are as for
 AVI. The start of a track's edit list is applied: the encoder delay of
 MP3 and AC3 and the reordering delay of B-frames, which ffmpeg and others
 write there. A reference movie, which only points to its media in another
-file (old Macs showed a Video CD's tracks as such .mov files), gets a
-message naming that file: a VCD's `AVSEQ02.DAT` plays with mpegplay.
+file (old Macs showed a Video CD's tracks as such .mov files) or at a URL
+(Apple's trailers), gets a message naming it: a VCD's `AVSEQ02.DAT` plays
+with mpegplay.
 
 ## mpegplay
 
