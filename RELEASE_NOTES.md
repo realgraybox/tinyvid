@@ -1,8 +1,8 @@
 # tinyvid 1.1.0
 
 More of the files of the Xvid/DivX, VCD and DVD years play: AVI films with
-AC3 sound, AVI files over 1 GB, camera clips with ADPCM or u-law sound, and
-bare MPEG video streams. Small video players for X11 on Linux; no FFmpeg,
+AC3 sound, AVI files over 1 GB, QuickTime .mov files, camera clips with
+ADPCM or u-law sound, and bare MPEG video streams. Small video players for X11 on Linux; no FFmpeg,
 nothing beyond Xlib.
 
 ## New in 1.1
@@ -14,6 +14,12 @@ nothing beyond Xlib.
   after the first 1 GB. Files over 2 GB on 32-bit systems too.
 - **More AVI sound**: IMA ADPCM and Microsoft ADPCM (cameras, screen
   recorders), u-law and A-law, and WAVE_FORMAT_EXTENSIBLE headers.
+- **QuickTime `.mov` files** (and MP4 files with these codecs): MPEG-4
+  ASP (DivX, Xvid) and Motion-JPEG video, as from cameras and
+  QuickTime-era encoders; PCM, u-law, A-law, Apple IMA4, MP3 and AC3
+  sound. The movie header may be at the start or the end; edit-list
+  delays are applied. H.264 and AAC are refused with a message. `make
+  MOV=0` leaves it out (~8 KB).
 - **Bare MPEG-1/2 video streams** (`.m1v`, `.m2v`, `.mpv`; `file` says
   "MPEG sequence"), SD and HD, timed by their GOP time codes so jumps
   are exact; by the position in the file if the time codes are no good.
@@ -40,10 +46,10 @@ built) and SHA256SUMS for the programs.
 
 ## What it plays
 
-- **aviplay**: AVI of any size (OpenDML too) with Xvid, DivX 4/5 and other
-  MPEG-4 ASP video (B-frames and packed bitstreams too), Motion-JPEG; MP3
-  (CBR and VBR), MPEG layer I/II, AC3, PCM, u-law/A-law and IMA/MS ADPCM
-  sound.
+- **aviplay**: AVI of any size (OpenDML too) and QuickTime `.mov` with
+  Xvid, DivX 4/5 and other MPEG-4 ASP video (B-frames and packed bitstreams
+  too), Motion-JPEG; MP3 (CBR and VBR), MPEG layer I/II, AC3, PCM,
+  u-law/A-law, IMA/MS ADPCM and Apple IMA4 sound.
 - **mpegplay**: MPEG-1 and MPEG-2 program streams: `.mpg`, `.vob`, VCD
   `.dat`; MPEG audio, AC3 (mixed down to stereo) and DVD LPCM sound. Bare
   MPEG-1/2 video streams: `.m1v`, `.m2v`.
@@ -75,7 +81,8 @@ built) and SHA256SUMS for the programs.
 ## Not supported
 
 DivX 3 / MS-MPEG4 (refused with a message), MPEG transport streams (`.ts`),
-H.264/AAC (`.mp4`, `.mkv`), WMV, Flash video, Ogg Theora, QuickTime `.mov`,
+H.264/AAC (`.mp4`, `.mkv`, most `.mov` since about 2008), WMV, Flash
+video, Ogg Theora, Sorenson and Cinepak QuickTime video,
 DTS and 20/24-bit LPCM sound, DVD subtitles, Greek and Cyrillic subtitles.
 ffmpeg can convert such files to AVI or MPEG; tinyvid.sh prints the
 command, and README has more.
