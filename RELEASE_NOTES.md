@@ -29,6 +29,10 @@ nothing beyond Xlib.
   Xvid now reads it as ffmpeg does (a small change, marked in its source).
 - `DIV5`/`DIV6` files are DivX 3, and refused as such; they were tried
   as DivX 5 and stayed black.
+- **Interlaced MPEG-4 with quarter-pel**: the P-frames of such streams
+  (Samsung's `SEDG` cameras, other interlaced encoders) decode correctly;
+  Xvid left this case out and showed blocks. Their interlaced B-frames are
+  still not decoded right (see Not supported).
 - **Interlaced Motion-JPEG** (one JPEG a field, as capture cards and
   QuickTime `mjpa` write it) plays at full height, the fields woven
   together; 1.0 showed the first field only, at half height.
@@ -98,9 +102,11 @@ built) and SHA256SUMS for the programs.
 DivX 3 / MS-MPEG4 (refused with a message), MPEG transport streams (`.ts`),
 H.264/AAC (`.mp4`, `.mkv`, most `.mov` since about 2008), WMV, Flash
 video, Ogg Theora, Sorenson and Cinepak QuickTime video,
-DTS and 20/24-bit LPCM sound, DVD subtitles, Greek and Cyrillic subtitles.
-ffmpeg can convert such files to AVI or MPEG; tinyvid.sh prints the
-command, and README has more.
+DTS and 20/24-bit LPCM sound, DVD subtitles, Greek and Cyrillic subtitles,
+files with sound only. Interlaced (field-predicted) B-frames in MPEG-4
+are not decoded right; damaged MPEG-4 files are shown as they are, without
+the error concealment of bigger players. ffmpeg can convert such files to
+AVI or MPEG; tinyvid.sh prints the command, and README has more.
 
 ## License
 
