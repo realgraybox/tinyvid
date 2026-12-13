@@ -631,7 +631,28 @@ decoder_mbinter_field(DECODER * dec,
 
     if(dec->quarterpel)
     {
-      /* NOT supported */
+      /* tinyvid: quarter-pel field prediction (Samsung's SEDG and other
+       * interlaced ASP encoders; Xvid left it out). As the half-pel case:
+       * each field's 8x8 halves with a double stride, the vectors' y in
+       * field units; chroma from the luma vector in half-pel units, as
+       * ISO 14496-2 (and ffmpeg) derive it. */
+      int f, hx, hy;
+      for (f = 0; f < 2; f++) {
+        const int off = f ? stride : 0;
+        const int sel = f ? pMB->field_for_bot : pMB->field_for_top;
+        interpolate8x8_quarterpel(dec->cur.y + off, dec->refn[ref].y + sel*stride,
+                    dec->qtmp.y, dec->qtmp.y + 64, dec->qtmp.y + 128,
+                    16*x_pos, 8*y_pos, mv[f].x, mv[f].y>>1, 2*stride, rounding);
+        interpolate8x8_quarterpel(dec->cur.y + off, dec->refn[ref].y + sel*stride,
+                    dec->qtmp.y, dec->qtmp.y + 64, dec->qtmp.y + 128,
+                    16*x_pos + 8, 8*y_pos, mv[f].x, mv[f].y>>1, 2*stride, rounding);
+        hx = mv[f].x / 2;               /* half-pel */
+        hy = (mv[f].y >> 1) >> 1;       /* half-pel, field units */
+        interpolate8x4_switch(dec->cur.u + (f ? stride2 : 0), dec->refn[ref].u + sel*stride2,
+                    8*x_pos, 4*y_pos, DIV2ROUND(hx), DIV2ROUND(hy), stride, rounding);
+        interpolate8x4_switch(dec->cur.v + (f ? stride2 : 0), dec->refn[ref].v + sel*stride2,
+                    8*x_pos, 4*y_pos, DIV2ROUND(hx), DIV2ROUND(hy), stride, rounding);
+      }
     }
     else
     {
@@ -1730,6 +1751,7 @@ repeat:
       DPRINTF(XVID_DEBUG_ERROR, "warning: bvop found in low_delay==1 stream\n");
       dec->low_delay = 0;
     }
+    dec->bvop_seen = 1;	/* tinyvid: a repeated VOL must not set low_delay again */
 
     if (dec->frames < 2) {
       /* attemping to decode a bvop without atleast 2 reference frames */

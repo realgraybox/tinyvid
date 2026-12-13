@@ -113,6 +113,10 @@ typedef struct
 	 * scaled by the warping accuracy), as ffmpeg handles it */
 	int divx413;
 
+	/* tinyvid: B-VOPs were seen, so the stream is not low_delay whatever
+	 * its repeated VOL headers say (Samsung's SEDG encoder) */
+	int bvop_seen;
+
 	/* image */
 
 	int fixed_dimensions;
