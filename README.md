@@ -84,7 +84,7 @@ too; a C library without large file support needs
 `make CFLAGS=-DNO_LFS` (files up to 2 GB then).
 
 Needs only a C compiler (gcc 3.4 or newer) and Xlib. The decoders are
-compiled from `third_party/` (upstream Xvid 1.3.7 with one small fix,
+compiled from `third_party/` (upstream Xvid 1.3.7 with small fixes,
 libmpeg2 0.5.1 and liba52 0.8.0, unmodified) by this Makefile with the same compiler and flags;
 their `configure` scripts are not used (small `config.h` files in
 `third_party/config/` take their place). Plain C, no assembly, so the same
@@ -333,8 +333,9 @@ manager to test EWMH fullscreen.
     Makefile
     audio/        copy of realgraybox/audio (see audio/SOURCE), zlib; its
                   TinyALSA part (pcm.c, pcm.h, asoundlib.h) BSD-3-Clause
-    third_party/  xvidcore/: Xvid 1.3.7, GPL-2.0+; one change, marked
-                  "tinyvid": DivX 5.0 build 413's GMC streams (as ffmpeg)
+    third_party/  xvidcore/: Xvid 1.3.7, GPL-2.0+; changes marked
+                  "tinyvid" (see NOTICE): DivX 5.0 build 413's GMC,
+                  quarter-pel interlaced P-frames
                   libmpeg2-0.5.1/, a52dec-0.8.0/: libmpeg2 and liba52, as
                   bundled in realgraybox/minidvdplayer, unmodified, GPL-2.0+
                   config/: the config.h files they are built with

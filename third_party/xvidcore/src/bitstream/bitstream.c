@@ -501,6 +501,8 @@ BitstreamReadHeaders(Bitstream * bs,
 				DPRINTF(XVID_DEBUG_HEADER, "+ vol_control_parameters\n");
 				BitstreamSkip(bs, 2);	/* chroma_format */
 				dec->low_delay = BitstreamGetBit(bs);	/* low_delay */
+				if (dec->bvop_seen)	/* tinyvid: it has B-VOPs all the same */
+					dec->low_delay = 0;
 				DPRINTF(XVID_DEBUG_HEADER, "low_delay %i\n", dec->low_delay);
 				if (BitstreamGetBit(bs))	/* vbv_parameters */
 				{
