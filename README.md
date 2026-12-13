@@ -193,6 +193,13 @@ used names of their own. In QuickTime files: H.264 and the old QuickTime
 codecs (refused with a message), AAC and Vorbis sound (the picture plays
 without it), compressed movie headers.
 
+Known limits: interlaced (field-predicted) B-frames in MPEG-4 are not
+decoded right (Xvid reads them as frame-predicted; interlaced P-frames
+are fine), so such streams, as Samsung's `SEDG` camera files, break up
+between key frames. Damaged MPEG-4 data is shown as it is: Xvid has no
+error concealment, which bigger players use to hide broken blocks. Files
+with sound only are not played.
+
 Audio and video are read through the AVI index (`idx1`), each at its own
 pace; without an index, the `movi` list is scanned when the file is opened.
 An OpenDML file is made of several RIFF parts of up to 1 GB; its own index
