@@ -67,9 +67,9 @@ if [ "$UPX" = 1 ]; then
     upx -q --best `for b in $BINS; do echo "$dir/$b"; done` >/dev/null
 fi
 cp README.md RELEASE_NOTES.md LICENSE dist/NOTICE dist/INSTALL "$dir/"
-cp dist/licenses/GPL-2.txt "$dir/licenses/"
+cp dist/licenses/GPL-2.txt dist/licenses/LGPL-2.1.txt "$dir/licenses/"  # LGPL: msmpeg4.c, static libc
 if [ "$link" = static ]; then
-    cp dist/licenses/LGPL-2.1.txt dist/licenses/X11-libs.txt "$dir/licenses/"
+    cp dist/licenses/X11-libs.txt "$dir/licenses/"
 fi
 
 # BUILDINFO: what the binaries were built from and with

@@ -23,6 +23,7 @@
  * aviplay - a small AVI player.
  *
  *   video: MPEG-4 ASP (Xvid, DivX 4/5, FMP4) through xvidcore,
+ *          DivX 3 (MS-MPEG4 v3) through msmpeg4.c when built with WITH_DIVX3,
  *          Motion-JPEG through stb_image when built with WITH_MJPEG
  *   audio: MPEG-1/2 Layer III (minimp3), Layer I/II with WITH_MP2,
  *          AC3 (liba52) unless built with NO_AC3, uncompressed PCM
@@ -141,7 +142,7 @@ static foff_t fpos_of(FILE *f)
 
 #define AVIIF_KEYFRAME 0x10
 enum { KEY_NO, KEY_YES, KEY_UNKNOWN };
-enum { VC_NONE, VC_MPEG4, VC_MJPEG, VC_MSMPEG4, VC_H264, VC_OTHER };
+enum { VC_NONE, VC_MPEG4, VC_MJPEG, VC_DIVX3, VC_MSMPEG4, VC_H264, VC_OTHER };
 enum { AC_NONE, AC_PCM, AC_LAW, AC_MPA, AC_AC3, AC_IMA, AC_MSADPCM, AC_IMA4 };
 #define TAG_IMA4 0x10000            /* Apple IMA4 (QuickTime; no WAVE tag) */
 #define PCM_BE16 1                  /* PCM variants (QuickTime): big-endian */
@@ -253,9 +254,11 @@ static int video_codec_of(uint32_t fcc)
     if (fourcc_in(fcc, "XVID DIVX DX50 FMP4 MP4V M4S2 SEDG MP4S XVIX RMP4 DM4V "
                        "UMP4 SMP4 3IV2 BLZ0 GEOX "))
         return VC_MPEG4;
-    /* DIV5 and DIV6 are DivX 3 too (its "fast motion" names), not DivX 5 */
-    if (fourcc_in(fcc, "DIV3 DIV4 DIV5 DIV6 MP43 MP42 MP41 MPG4 AP41 DIV2 DIV1 "))
-        return VC_MSMPEG4;
+    /* MS-MPEG4 v3; DIV4..DIV6 are DivX 3 too ("fast motion"), not DivX 5 */
+    if (fourcc_in(fcc, "DIV3 MP43 DIV4 DIV5 DIV6 AP41 MPG3 DVX3 COL1 COL0 "))
+        return VC_DIVX3;
+    if (fourcc_in(fcc, "MP42 MP41 MPG4 DIV2 DIV1 "))
+        return VC_MSMPEG4;          /* versions 1 and 2 */
     if (fourcc_in(fcc, "MJPG JPEG AVDJ MJPA DMB1 IJPG AVRN "))
         return VC_MJPEG;
     if (fourcc_in(fcc, "H264 X264 AVC1 DAVC VSSH "))
@@ -636,10 +639,16 @@ static int avi_setup(const char *path)
 {
     avi.vcodec = video_codec_of(avi.fourcc);
     if (avi.vcodec == VC_MSMPEG4) {
-        fprintf(stderr, "%s: MS-MPEG4 / DivX 3 video (%.4s) is not supported\n",
+        fprintf(stderr, "%s: MS-MPEG4 v1/v2 video (%.4s) is not supported\n",
                 path, (const char *)&avi.fourcc);
         return -1;
     }
+#ifndef WITH_DIVX3
+    if (avi.vcodec == VC_DIVX3) {
+        fprintf(stderr, "%s: DivX 3 support was not compiled in (make DIVX3=1)\n", path);
+        return -1;
+    }
+#endif
     if (avi.vcodec == VC_H264) {
         fprintf(stderr, "%s: H.264 video (%.4s) is not supported\n",
                 path, (const char *)&avi.fourcc);
@@ -754,6 +763,7 @@ static int avi_setup(const char *path)
 
 static struct {
     void    *xvid;
+    void    *divx3;                 /* ms_dec */
     uint8_t *buf;                   /* compressed frame (+ padding) */
     int      next;                  /* next chunk to decode */
     int      discont;               /* first decode after a jump */
@@ -989,6 +999,33 @@ static int xvid_feed(uint8_t *bs, int len)
     return got;
 }
 
+#ifdef WITH_DIVX3
+#include "msmpeg4.h"
+
+static int divx3_open(void)
+{
+    if (!(V.divx3 = ms_create(VI.width, VI.height))) {
+        msg("cannot create DivX 3 decoder\n");
+        return -1;
+    }
+    return 0;
+}
+
+static int divx3_decode(const uint8_t *bs, int len)
+{
+    if (!VF.buf)
+        return 0;
+    return ms_decode(V.divx3, bs, len, VF.buf, VF.stride,
+                     VF.format == PIX_BGRA32 ? XVID_CSP_BGRA :
+                     VF.format == PIX_RGB565 ? XVID_CSP_RGB565 : XVID_CSP_RGB555) > 0;
+}
+#define divx3_close() ms_destroy(V.divx3)
+#else
+#define divx3_open() (-1)
+#define divx3_decode(bs, len) 0
+#define divx3_close() ((void)0)
+#endif
+
 /* Decode video chunk i into VF. Returns 1 if it holds a new picture.
  * Before the picture buffers exist, only the stream headers are read. */
 static int video_decode(int i)
@@ -1006,6 +1043,8 @@ static int video_decode(int i)
     if (avi.vcodec == VC_MJPEG)
         return mjpeg_decode(V.buf, (int)c->size);
 #endif
+    if (avi.vcodec == VC_DIVX3)
+        return divx3_decode(V.buf, (int)c->size);
     return xvid_feed(V.buf, (int)c->size);
 }
 
@@ -1015,16 +1054,18 @@ static int video_open(void)
     xvid_dec_create_t dc;
 
     V.buf = xrealloc(NULL, (size_t)avi.v.max + 64);
-    if (avi.vcodec != VC_MPEG4)
+    if (avi.vcodec != VC_MPEG4 && avi.vcodec != VC_DIVX3)
         return 0;
 
-    if (!xvid_ready) {
+    if (!xvid_ready) {              /* DivX 3 uses Xvid's IDCT and so on */
         xvid_gbl_init_t gi;
         memset(&gi, 0, sizeof(gi));
         gi.version = XVID_VERSION;
         xvid_global(NULL, XVID_GBL_INIT, &gi, NULL);
         xvid_ready = 1;
     }
+    if (avi.vcodec == VC_DIVX3)
+        return divx3_open();
     memset(&dc, 0, sizeof(dc));
     dc.version = XVID_VERSION;
     dc.width = VI.width;
@@ -1047,6 +1088,8 @@ static void video_close(void)
 {
     if (V.xvid)
         xvid_decore(V.xvid, XVID_DEC_DESTROY, NULL, NULL);
+    if (V.divx3)
+        divx3_close();
     free(V.buf);
     memset(&V, 0, sizeof(V));
 }
@@ -1062,6 +1105,9 @@ static int video_is_key(int i)
         c->key = KEY_NO;
         if (avi.vcodec == VC_MJPEG)
             c->key = c->size ? KEY_YES : KEY_NO;
+        else if (avi.vcodec == VC_DIVX3)    /* picture type 0: I-frame */
+            c->key = c->size && seek_to(avi.f, c->pos) == 0 &&
+                     fread(b, 1, 1, avi.f) == 1 && (b[0] >> 6) == 0 ? KEY_YES : KEY_NO;
         else if (c->size > 32 &&   /* not a placeholder / not-coded VOP */
                  seek_to(avi.f, c->pos) == 0 &&
                  fread(b, 1, n, avi.f) == n) {
