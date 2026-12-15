@@ -2208,12 +2208,14 @@ static void natural_size(int *w, int *h)
 static void usage(void)
 {
     fprintf(stderr, "%s (tinyvid %s)\n", prog, TINYVID_VERSION);
-    fprintf(stderr, "usage: %s [-f] [-m] [-n] [-s seconds] [-v volume] %s ...\n",
+    fprintf(stderr, "usage: %s [-f] [-m] [-n] [-b pulse|oss|tinyalsa] [-s seconds] [-v volume] %s ...\n",
             prog, NSRCS == 1 ? S->files : "file");
     fprintf(stderr,
         "  -f     fullscreen\n"
         "  -m     start muted\n"
         "  -n     no sound\n"
+        "  -b x   sound through x only: pulse (PulseAudio/PipeWire), oss or\n"
+        "         tinyalsa (default: the first of these that works)\n"
         "  -s t   start the first file at t seconds\n"
         "  -v n   volume 0..100 (default 100)\n"
         "Press h in the window for the keys.\n");
@@ -2297,8 +2299,18 @@ int player_main_multi(int argc, char **argv, const char *name,
     prog = name;
 
     A.volume = 100;
-    while ((opt = getopt(argc, argv, "fmns:v:h")) != -1) {
+    while ((opt = getopt(argc, argv, "fmnb:s:v:h")) != -1) {
         switch (opt) {
+        case 'b':
+            A.backend = !strcmp(optarg, "pulse") ? AUDIO_BACKEND_PULSE
+                      : !strcmp(optarg, "oss") ? AUDIO_BACKEND_OSS
+                      : !strcmp(optarg, "tinyalsa") ? AUDIO_BACKEND_TINYALSA
+                      : AUDIO_BACKEND_NONE;
+            if (A.backend == AUDIO_BACKEND_NONE) {
+                fprintf(stderr, "%s: -b: pulse, oss or tinyalsa\n", name);
+                return 1;
+            }
+            break;
         case 'f': fullscreen = 1; break;
         case 'm': A.muted = 1; break;
         case 'n': nosound = 1; break;
