@@ -31,7 +31,7 @@ import re, sys
 
 src = {}
 def load(d):
-    for f in ['msmpeg4data.c', 'h263data.h', 'mpeg4data.h']:
+    for f in ['msmpeg4data.c', 'h263data.h', 'mpeg4data.h', 'wmadata.h']:
         src[f] = open(d + '/' + f).read()
 
 def arr(name, f='msmpeg4data.c'):
@@ -130,4 +130,5 @@ def main():
     o.append('};')
     print('\n'.join(o))
 
-main()
+if __name__ == '__main__':
+    main()

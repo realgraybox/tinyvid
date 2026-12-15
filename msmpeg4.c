@@ -37,93 +37,12 @@
 
 #include "msmpeg4.h"
 #include "msmpeg4tab.h"
+#include "vlc.h"
 
-#define NO_CODE 0xFFFE
+#define NO_CODE VLC_NONE
 #define ESCAPE  0xFFFF
 
 /* ------------------------------------------------------------ code tables */
-
-/* A code table: a lookup by the next `bits` bits; an entry with len < 0
- * sends to a table of -len bits at sym, for the codes that are longer. */
-typedef struct { uint16_t sym; int16_t len; } vlc_e;
-typedef struct { vlc_e *t; int bits, n, cap; } vlc_t;
-
-static int vlc_alloc(vlc_t *v, int bits)
-{
-    int at = v->n, k;
-    if (v->n + (1 << bits) > v->cap) {
-        vlc_e *t;
-        v->cap = (v->n + (1 << bits)) * 2;
-        if (!(t = realloc(v->t, (size_t)v->cap * sizeof(*t))))
-            return -1;
-        v->t = t;
-    }
-    v->n += 1 << bits;
-    for (k = at; k < v->n; k++)
-        v->t[k].sym = NO_CODE, v->t[k].len = 0;
-    return at;
-}
-
-/* Fill the table at base (bits wide) with codes i..j-1, whose first plen
- * bits are dealt with already. */
-static int vlc_fill(vlc_t *v, int base, int bits, int plen, const uint32_t *c,
-                    const uint8_t *l, const uint16_t *s, int i, int j)
-{
-    while (i < j) {
-        int rem = l[i] - plen;
-        uint32_t sub = c[i] & ((1u << rem) - 1);
-        if (rem <= bits) {
-            int at = base + (int)(sub << (bits - rem)), k;
-            for (k = 0; k < 1 << (bits - rem); k++)
-                v->t[at + k].sym = s[i], v->t[at + k].len = (int16_t)rem;
-            i++;
-        } else {
-            uint32_t top = sub >> (rem - bits);
-            int k = i, more = 0, sb, nb;
-            while (k < j && l[k] - plen > bits &&
-                   ((c[k] >> (l[k] - plen - bits)) & ((1u << bits) - 1)) == top) {
-                if (l[k] - plen - bits > more)
-                    more = l[k] - plen - bits;
-                k++;
-            }
-            sb = more > 9 ? 9 : more;
-            if ((nb = vlc_alloc(v, sb)) < 0 ||
-                vlc_fill(v, nb, sb, plen + bits, c, l, s, i, k) < 0)
-                return -1;
-            v->t[base + (int)top].sym = (uint16_t)nb;
-            v->t[base + (int)top].len = (int16_t)-sb;
-            i = k;
-        }
-    }
-    return 0;
-}
-
-/* The codes follow from the lengths: the tables are in code order. */
-static int vlc_init(vlc_t *v, const uint8_t *len, const uint16_t *sym, int n)
-{
-    uint32_t c[1100], code = 0;
-    int k;
-
-    for (k = 0; k < n; k++) {
-        if (k) {
-            code++;
-            code = len[k] >= len[k - 1] ? code << (len[k] - len[k - 1])
-                                        : code >> (len[k - 1] - len[k]);
-        }
-        c[k] = code;
-    }
-    v->bits = 9;
-    return vlc_alloc(v, 9) < 0 ? -1 : vlc_fill(v, 0, 9, 0, c, len, sym, 0, n);
-}
-
-static int vlc_init8(vlc_t *v, const uint8_t *len, const uint8_t *sym, int n)
-{
-    uint16_t s[128];
-    int k;
-    for (k = 0; k < n; k++)
-        s[k] = sym[k];
-    return vlc_init(v, len, s, n);
-}
 
 #define NTAB(t) ((int)sizeof(t##_len))
 
@@ -186,40 +105,21 @@ struct ms_dec {
     uint8_t *coded;             /* luma: block had coefficients (I-frames) */
     int16_t (*mv)[2];           /* per macroblock; also a column to the right */
     int ls, cs, ms;             /* strides of those */
-    /* the bitstream */
-    const uint8_t *buf;
-    int pos, end;
+    bits_t b;                   /* the bitstream */
     /* the picture */
     int intra_frame, qscale, ys, cscale, rl_i, rl_c, dc_tab, mv_tab;
     int use_skip, slice_h, flipflop, no_rounding, first_line, ac_pred;
     int16_t blk[6][64];
 };
 
-static inline uint32_t show(const ms_dec *d, int n)
-{
-    const uint8_t *p = d->buf + (d->pos >> 3);
-    uint32_t w = (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
-    return (w << (d->pos & 7)) >> (32 - n);
-}
-
 static inline uint32_t get(ms_dec *d, int n)
 {
-    uint32_t v = show(d, n);
-    d->pos += n;
-    return v;
+    return bits_get(&d->b, n);
 }
 
 static inline int vlc(ms_dec *d, const vlc_t *v)
 {
-    int n = v->bits;
-    const vlc_e *e = &v->t[show(d, n)];
-    while (e->len < 0) {
-        d->pos += n;
-        n = -e->len;
-        e = &v->t[e->sym + show(d, n)];
-    }
-    d->pos += e->len;
-    return e->sym;
+    return vlc_get(&d->b, v);
 }
 
 static int get012(ms_dec *d)
@@ -357,7 +257,7 @@ static int decode_coefs(ms_dec *d, int16_t *blk, int intra, const vlc_t *v, int 
     for (;;) {
         int s, last, run, level, neg;
 
-        if (d->pos > d->end)
+        if (d->b.pos > d->b.end)
             return -1;
         s = vlc(d, v);
         if (s == NO_CODE)
@@ -580,9 +480,9 @@ int ms_decode(ms_dec *d, const uint8_t *buf, int len, uint8_t *out, int stride, 
 {
     int x = 0, y, err = 0;
 
-    d->buf = buf;
-    d->pos = 0;
-    d->end = 8 * len;
+    d->b.buf = buf;
+    d->b.pos = 0;
+    d->b.end = 8 * len;
     if (len < 1 || decode_header(d) < 0)
         return -1;
     if (!d->intra_frame && !d->have_ref)
@@ -600,7 +500,7 @@ int ms_decode(ms_dec *d, const uint8_t *buf, int len, uint8_t *out, int stride, 
             d->first_line = 0;
         }
         for (x = 0; x < d->mbw; x++)
-            if (d->pos > d->end || decode_mb(d, x, y) < 0) {
+            if (d->b.pos > d->b.end || decode_mb(d, x, y) < 0) {
                 err = 1;
                 break;
             }
@@ -615,7 +515,7 @@ int ms_decode(ms_dec *d, const uint8_t *buf, int len, uint8_t *out, int stride, 
     } else if (d->intra_frame) {
         /* the extended header after an I-frame: frame rate, bit rate and
          * whether rounding alternates between P-frames */
-        int left = d->end - d->pos;
+        int left = d->b.end - d->b.pos;
         if (left >= 17 && left < 25) {
             get(d, 16);
             d->flipflop = (int)get(d, 1);

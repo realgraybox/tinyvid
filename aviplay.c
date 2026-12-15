@@ -143,7 +143,7 @@ static foff_t fpos_of(FILE *f)
 #define AVIIF_KEYFRAME 0x10
 enum { KEY_NO, KEY_YES, KEY_UNKNOWN };
 enum { VC_NONE, VC_MPEG4, VC_MJPEG, VC_DIVX3, VC_MSMPEG4, VC_H264, VC_OTHER };
-enum { AC_NONE, AC_PCM, AC_LAW, AC_MPA, AC_AC3, AC_IMA, AC_MSADPCM, AC_IMA4 };
+enum { AC_NONE, AC_PCM, AC_LAW, AC_MPA, AC_AC3, AC_IMA, AC_MSADPCM, AC_IMA4, AC_WMA };
 #define TAG_IMA4 0x10000            /* Apple IMA4 (QuickTime; no WAVE tag) */
 #define PCM_BE16 1                  /* PCM variants (QuickTime): big-endian */
 #define PCM_S8   2                  /* signed 8-bit */
@@ -195,6 +195,8 @@ static struct {
     uint8_t *v_extra;               /* MPEG-4 stream headers kept apart */
     int v_extra_len;
     int a_pcm;                      /* PCM_BE16, PCM_S8 */
+    uint8_t a_extra[16];            /* the bytes after the WAVEFORMATEX (WMA's flags) */
+    int a_extra_len;
 } avi;
 
 static void clist_add(clist_t *l, foff_t pos, uint32_t size, int key)
@@ -335,6 +337,13 @@ static void avi_parse_strl(foff_t end, int sidx)
             avi.a_avgbytes = rd32(b + 8);
             avi.a_align = rd16(b + 12);
             avi.a_bits = rd16(b + 14);
+            if (n >= 18) {
+                int x = rd16(b + 16);
+                if (x > (int)n - 18) x = (int)n - 18;
+                if (x > (int)sizeof(avi.a_extra)) x = (int)sizeof(avi.a_extra);
+                memcpy(avi.a_extra, b + 18, (size_t)x);
+                avi.a_extra_len = x;
+            }
         }
         if (seek_to(f, next) != 0)
             return;
@@ -713,6 +722,11 @@ static int avi_setup(const char *path)
             avi.acodec = AC_IMA4;       /* 64 samples in 34 bytes a channel */
             avi.a_spb = 64;
         }
+#ifdef WITH_WMA
+        else if ((avi.a_tag == 0x0160 || avi.a_tag == 0x0161) && (ch == 1 || ch == 2) &&
+                 al > 0 && al <= 16384 && avi.a_avgbytes)
+            avi.acodec = AC_WMA;        /* packets of a_align bytes */
+#endif
         if (avi.acodec == AC_NONE || avi.a_srate <= 0) {
             fprintf(stderr, "%s: audio format 0x%04x not supported, playing without sound\n",
                     path, avi.a_tag);
@@ -743,6 +757,9 @@ static int avi_setup(const char *path)
                 avi.a_start[k] = bytes / avi.a_align;
             else if (avi.a_spb)             /* ADPCM: the first whole block */
                 avi.a_start[k] = (bytes + avi.a_align - 1) / avi.a_align * avi.a_spb;
+            else if (avi.acodec == AC_WMA)  /* the first whole packet; constant rate */
+                avi.a_start[k] = (int64_t)((double)((bytes + avi.a_align - 1) / avi.a_align *
+                                 avi.a_align) * avi.a_srate / avi.a_avgbytes + 0.5);
             else if (vbr)
                 avi.a_start[k] = (int64_t)((double)k * avi.a_scale *
                                  avi.a_srate / avi.a_rate + 0.5);
@@ -1172,6 +1189,7 @@ static struct {
 #endif
     int16_t  law[256];              /* u-law / A-law to 16 bit */
     int      ima4_pred[2], ima4_idx[2], ima4_on;   /* IMA4 across packets */
+    void    *wma;                   /* wma_dec */
     uint8_t *in;                    /* compressed input */
     int      in_len, in_cap;
     int16_t *pcm;                   /* decoded, stereo */
@@ -1384,6 +1402,17 @@ static int ac3_decode(void)
 }
 #endif
 
+#ifdef WITH_WMA
+#include "wmadec.h"
+#define WMA_PACKET WMA_MAX_FRAMES
+#define wma_packet(b, o) wma_decode(A.wma, b, o)
+#define wma_end(o) wma_flush(A.wma, o)
+#else
+#define WMA_PACKET 1
+#define wma_packet(b, o) 0
+#define wma_end(o) 0
+#endif
+
 /* Decode the next piece of sound into A.pcm. Returns frames, 0 at the end. */
 static int audio_decode_more(void)
 {
@@ -1412,12 +1441,14 @@ static int audio_decode_more(void)
         return 0;
     }
 
-    if (avi.acodec == AC_IMA || avi.acodec == AC_MSADPCM || avi.acodec == AC_IMA4) {
-        int al = avi.a_align, frames = 0;
-        /* As many blocks as A.pcm holds (IMA4's have only 64 samples).
-         * A.in holds whole chunks (QuickTime: up to 64 KB); blocks are
-         * taken from A.in_off on, and the rest moved down only to read more */
-        while (frames + avi.a_spb <= A.pcm_cap) {
+    if (avi.acodec == AC_IMA || avi.acodec == AC_MSADPCM || avi.acodec == AC_IMA4 ||
+        avi.acodec == AC_WMA) {
+        int al = avi.a_align, frames = 0, spb = avi.acodec == AC_WMA ? WMA_PACKET : avi.a_spb;
+        /* As many blocks as A.pcm holds (IMA4's have only 64 samples; a
+         * WMA packet up to WMA_PACKET). A.in holds whole chunks (QuickTime:
+         * up to 64 KB); blocks are taken from A.in_off on, and the rest
+         * moved down only to read more */
+        while (frames + spb <= A.pcm_cap) {
             const uint8_t *b;
             int16_t *o = A.pcm + 2 * frames;
             if (A.in_len - A.in_off < al + A.drop) {
@@ -1431,10 +1462,17 @@ static int audio_decode_more(void)
                 A.in_off += A.drop;
                 A.drop = 0;
             }
-            if (A.in_len - A.in_off < al)
-                break;                      /* the end (or a cut-off block) */
+            if (A.in_len - A.in_off < al) {    /* the end (or a cut-off block) */
+                if (avi.acodec == AC_WMA && !frames)
+                    frames = wma_end(o);    /* the codec's last overlap */
+                break;
+            }
             b = A.in + A.in_off;
             A.in_off += al;
+            if (avi.acodec == AC_WMA) {
+                frames += wma_packet(b, o);
+                continue;
+            }
             if (avi.acodec == AC_IMA)
                 ima_block(b, o);
             else if (avi.acodec == AC_IMA4)
@@ -1526,12 +1564,18 @@ static void avi_audio_seek(double t)
     }
     A.next = lo;
     A.skip = avi.a.n ? s - avi.a_start[lo] : 0;
+#ifdef WITH_WMA
+    if (A.wma) {                    /* the codec's delay; no packets before */
+        A.skip += wma_delay(A.wma);
+        wma_reset(A.wma);
+    }
+#endif
     if (A.skip < 0)
         A.skip = 0;
     A.in_len = A.pcm_len = A.pcm_pos = 0;
     A.drop = A.in_off = 0;
     A.ima4_on = 0;
-    if (avi.a_spb && avi.a.n) {         /* ADPCM: a chunk may start inside a block */
+    if ((avi.a_spb || avi.acodec == AC_WMA) && avi.a.n) {  /* a chunk may start inside a block */
         int64_t bytes = 0;
         int k;
         for (k = 0; k < lo; k++)
@@ -1551,6 +1595,9 @@ static void avi_close_all(void)
 #ifndef NO_AC3
     if (A.a52)
         a52_free(A.a52);
+#endif
+#ifdef WITH_WMA
+    wma_destroy(A.wma);
 #endif
     free(A.in);
     free(A.pcm);
@@ -1579,7 +1626,7 @@ static int avi_open_all(const char *path)
             avi.v.n, (int)dur / 60, (int)dur % 60);
     if (avi.acodec != AC_NONE) {
         static const char *const name[] = {
-            "", "PCM", "PCM", "MPEG audio", "AC3", "IMA ADPCM", "MS ADPCM", "IMA4"
+            "", "PCM", "PCM", "MPEG audio", "AC3", "IMA ADPCM", "MS ADPCM", "IMA4", "WMA"
         };
         fprintf(stderr, ", %s %d Hz %d ch",
                 avi.acodec == AC_LAW ? (avi.a_tag == 7 ? "u-law" : "A-law")
@@ -1597,10 +1644,22 @@ static int avi_open_all(const char *path)
             return 0;
         }
 #endif
+#ifdef WITH_WMA
+        if (avi.acodec == AC_WMA &&
+            !(A.wma = wma_create(avi.a_tag == 0x0160 ? 1 : 2, avi.a_channels, avi.a_srate,
+                                 (int)avi.a_avgbytes, avi.a_align, avi.a_extra,
+                                 avi.a_extra_len))) {
+            msg("cannot start the WMA decoder, playing without sound\n");
+            avi.acodec = AC_NONE;
+            return 0;
+        }
+#endif
         VI.audio_rate = avi.a_srate;
         A.in_cap = 32768 + (int)avi.a.max;  /* + up to two ADPCM blocks */
         A.in = xrealloc(NULL, (size_t)A.in_cap);
         A.pcm_cap = avi.a_spb > 4608 ? avi.a_spb : 4608;
+        if (avi.acodec == AC_WMA)
+            A.pcm_cap = WMA_PACKET;
         A.pcm = xrealloc(NULL, (size_t)A.pcm_cap * 2 * sizeof(int16_t));
         for (k = 0; k < 256; k++)
             A.law[k] = (int16_t)(avi.a_tag == 7 ? ulaw(k) : alaw(k));
