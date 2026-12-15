@@ -999,6 +999,9 @@ static void audio_close_tinyalsa(int drain) {
 #ifndef AUDIO_PULSE_STALL_MS
 #define AUDIO_PULSE_STALL_MS            2000    /* no room for this long: give up */
 #endif
+#ifndef AUDIO_PULSE_REPLY_MS
+#define AUDIO_PULSE_REPLY_MS            1000    /* no answer for this long: give up */
+#endif
 
 static int pulse_fd = -1;
 static uint32_t pulse_version;          /* negotiated protocol version */
@@ -1267,8 +1270,22 @@ static int pulse_request(struct pulse_ts *t, size_t *pos) {
     for (;;) {
         uint32_t cmd, rtag, error = 0;
         size_t p = 0;
-        int r = pulse_read_packet();
+        struct pollfd pfd;
+        int r;
 
+        /* Don't wait for ever: a server that never answers (seen with a
+         * latency request) would hold the caller, a player's picture too. */
+        pfd.fd = pulse_fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        r = poll(&pfd, 1, AUDIO_PULSE_REPLY_MS);
+        if (r < 0 && errno == EINTR)
+            continue;
+        if (r == 0) {
+            fprintf(stderr, "Pulse: the server did not answer\n");
+            return -1;
+        }
+        r = r < 0 ? -1 : pulse_read_packet();
         if (r < 0)
             return -1;
         if (r == 0 || pulse_rx_u32(&p, &cmd) < 0 || pulse_rx_u32(&p, &rtag) < 0)
