@@ -15,3 +15,4 @@ tests/wm.txt
 /tinyvid-*.tar.gz
 /tinyvid-*.tar.gz.sha256
 /build-mjpeg/
+__pycache__/
