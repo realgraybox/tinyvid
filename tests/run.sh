@@ -297,6 +297,44 @@ timeout 4 tests/bin/aviplay-mjpeg-sim $C/mjpeg_avi1.avi 2>tests/trace.txt || tru
 python3 tests/analyse.py tests/trace.txt         # pictures, not none
 rm -rf tests/dump.raw tests/ref.raw build-mjpeg
 
+echo "== DivX 3 (MS-MPEG4 v3): pictures as FFmpeg's (C code, its \"xvid\" IDCT)"
+cc -I./third_party/xvidcore/src -I. -o tests/msdump tests/msdump.c build/msmpeg4.o build/libxvidcore.a -lm
+div3() {  # div3 <name> <w> <h> <ffmpeg input and options>: encode, decode both ways, compare
+    n=$1 w=$2 h=$3; shift 3
+    [ -f $C/$n.avi ] || ffmpeg -v error -y "$@" -c:v msmpeg4 -vtag DIV3 $C/$n.avi
+    ffmpeg -v error -y -cpuflags 0 -idct xvid -i $C/$n.avi -f rawvideo -pix_fmt yuv420p tests/ref.yuv
+    python3 - $C/$n.avi tests/frames.bin <<'EOF2'
+import struct, sys
+d = open(sys.argv[1], 'rb').read(); o = open(sys.argv[2], 'wb'); i = d.find(b'movi') + 4
+while i + 8 <= len(d):
+    t, n = d[i:i + 4], struct.unpack('<I', d[i + 4:i + 8])[0]
+    if t == b'LIST': i += 12; continue
+    if t == b'idx1': break
+    if t in (b'00dc', b'00db'): o.write(struct.pack('<I', n) + d[i + 8:i + 8 + n])
+    i += 8 + n + (n & 1)
+EOF2
+    printf '%s %sx%s: ' $n $w $h; tests/msdump tests/frames.bin tests/out.yuv $w $h | tr '\n' ' '
+    python3 - tests/ref.yuv tests/out.yuv $w $h <<'EOF2'
+import sys
+a = open(sys.argv[1], 'rb').read(); b = open(sys.argv[2], 'rb').read()
+fs = int(sys.argv[3]) * int(sys.argv[4]) * 3 // 2
+bad = [k for k in range(len(a) // fs) if a[k * fs:(k + 1) * fs] != b[k * fs:(k + 1) * fs]]
+print('ffmpeg %d pictures, different: %d' % (len(a) // fs, len(bad)) + (' first %d' % bad[0] if bad else ''))
+EOF2
+}
+div3 div3_intra 320 240 -f lavfi -i testsrc2=size=320x240:rate=25 -t 2 -g 1 -q:v 4
+div3 div3_odd 200 150 -f lavfi -i testsrc=size=200x150:rate=25 -t 3 -q:v 8 -g 300
+div3 div3_pan 320 240 -f lavfi -i "testsrc2=size=800x600:rate=25,crop=320:240:x='abs(400*sin(t*1.3))':y='abs(300*sin(t*0.9))'" -t 4 -q:v 5 -g 250
+div3 div3_lowbr 640 480 -f lavfi -i "testsrc2=size=1280x960:rate=25,crop=640:480:x='300+280*sin(t*3)':y='200+200*cos(t*2)'" -t 4 -b:v 300k -g 300
+rm -f tests/msdump tests/ref.yuv tests/out.yuv tests/frames.bin
+[ -f $C/div3_mp3.avi ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=640x352:rate=25 \
+    -f lavfi -i "sine=frequency=800:sample_rate=44100:beep_factor=4" -t 20 \
+    -c:v msmpeg4 -vtag DIV3 -b:v 900k -g 125 -c:a libmp3lame -b:a 128k $C/div3_mp3.avi
+make -s aviplay-sim                 # the sections above built others
+OPTS=      play 7 div3_mp3.avi
+OPTS="-s 13.3" play 5 div3_mp3.avi
+grep 'TRACE seek' tests/trace.txt
+
 echo "== aviplay: two files of different sizes in a row, with subtitles (UTF-8 with"
 echo "   tags and a long line, Windows-1252, UTF-16), resized meanwhile; AddressSanitizer"
 [ -f $C/pal169.avi ] || ffmpeg -v error -y -f lavfi -i "testsrc2=size=720x576:rate=25" \
