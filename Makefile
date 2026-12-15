@@ -243,9 +243,11 @@ $(O)/audio/%.o: audio/%.c audio/audio.h Makefile $(CONFIG_STAMP)
 $(O)/msmpeg4.o: msmpeg4.c msmpeg4.h msmpeg4tab.h vlc.h $(CONFIG_STAMP) | $(O)
 	$(CC) $(BASE) $(CFLAGS) $(XVID_ARCH) -I./third_party/xvidcore/src -c -o $@ $<
 
-# WMA decoder
+# WMA decoder. -fno-builtin: only the C89 maths functions it names (cos,
+# sin, sqrt, pow, floor); gcc would make some cosf, sqrtf or sincos, which
+# an older uClibc has not
 $(O)/wmadec.o: wmadec.c wmadec.h wmatab.h vlc.h $(CONFIG_STAMP) | $(O)
-	$(CC) $(BASE) $(CFLAGS) -c -o $@ $<
+	$(CC) $(BASE) $(CFLAGS) -fno-builtin -c -o $@ $<
 
 $(O)/xvid/%.o: third_party/xvidcore/src/%.c $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
