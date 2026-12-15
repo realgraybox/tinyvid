@@ -157,7 +157,9 @@ SND="-f lavfi -i testsrc2=size=320x240:rate=25 -f lavfi -i sine=frequency=440:sa
 [ -f $C/msadpcm_mono.avi ] || ffmpeg -v error -y $SND -c:a adpcm_ms -ac 1 -ar 11025 $C/msadpcm_mono.avi
 [ -f $C/ulaw.avi ] || ffmpeg -v error -y $SND -c:a pcm_mulaw -ac 1 -ar 8000 $C/ulaw.avi
 [ -f $C/alaw.avi ] || ffmpeg -v error -y $SND -c:a pcm_alaw -ac 2 $C/alaw.avi
-for f in ac3 ac3_51 ima ima_mono msadpcm msadpcm_mono ulaw alaw; do
+[ -f $C/wma2.avi ] || ffmpeg -v error -y $SND -c:a wmav2 -b:a 128k -ac 2 $C/wma2.avi
+[ -f $C/wma1_mono.avi ] || ffmpeg -v error -y $SND -c:a wmav1 -b:a 32k -ac 1 -ar 22050 $C/wma1_mono.avi
+for f in ac3 ac3_51 ima ima_mono msadpcm msadpcm_mono ulaw alaw wma2 wma1_mono; do
     echo "== $f.avi"
     rm -f tests/dump.raw
     SIM_DUMP=tests/dump.raw timeout 10 ./aviplay-sim $C/$f.avi 2>tests/trace.txt || true
@@ -170,6 +172,8 @@ for f in ac3 ac3_51 ima ima_mono msadpcm msadpcm_mono ulaw alaw; do
 done
 echo "== ac3.avi: jumps"
 OPTS="-s 3" play 6 ac3.avi
+echo "== wma2.avi: jumps"
+OPTS="-s 3" play 6 wma2.avi
 rm -f tests/dump.raw tests/ref.raw
 
 if [ "$BIG" = 1 ]; then

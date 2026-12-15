@@ -43,6 +43,12 @@ with DIVX3=0)
     Niedermayer; the port (C) 2026 M. Glargaard. GNU Lesser General Public
     License 2.1 or later (licenses/LGPL-2.1.txt).
 
+wmadec.c (WMA v1/v2 sound decoder; aviplay, unless built with WMA=0)
+    A port of FFmpeg's WMA decoder (wmadec.c, wma.c, its MDCT) and its
+    tables: Copyright (c) 2002 The FFmpeg Project; the port (C) 2026
+    M. Glargaard. GNU Lesser General Public License 2.1 or later
+    (licenses/LGPL-2.1.txt).
+
 libmpeg2 0.5.1 (MPEG-1/2 video decoder; mpegplay)
     Copyright (C) 2000-2003 Michel Lespinasse, (C) 1999-2000 Aaron Holtzman
     and others.

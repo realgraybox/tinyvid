@@ -17,6 +17,7 @@
 #   make CC=i386-linux-uclibc-gcc
 #   make MJPEG=1              also play Motion-JPEG AVIs (stb_image, ~+30 KB)
 #   make DIVX3=0              aviplay: no DivX 3 / MS-MPEG4 v3 video
+#   make WMA=0                aviplay: no WMA (Windows Media Audio v1/v2) sound
 #   make MP2=1                aviplay: also MPEG-1/2 Layer I/II sound
 #                             (mpegplay always has it)
 #   make AC3=0                aviplay: no AC3 sound (liba52, ~25 KB less;
@@ -50,6 +51,7 @@ VERSION := $(shell cat VERSION)
 
 MJPEG   ?= 0
 DIVX3   ?= 1
+WMA     ?= 1
 MP2     ?= 0
 AC3     ?= 1
 MOV     ?= 1
@@ -103,7 +105,11 @@ ifeq ($(MJPEG),1)
 endif
 ifeq ($(DIVX3),1)
     CPPFLAGS += -DWITH_DIVX3
-    AVI_DIVX3 = $(O)/msmpeg4.o
+    AVI_CODECS += $(O)/msmpeg4.o
+endif
+ifeq ($(WMA),1)
+    CPPFLAGS += -DWITH_WMA
+    AVI_CODECS += $(O)/wmadec.o
 endif
 ifeq ($(MP2),1)
     CPPFLAGS += -DWITH_MP2
@@ -137,7 +143,7 @@ LDLIBS += $(X11_EXT) $(X11_LIBS) -lm
 
 # The options of this build, kept in $(O)/config: when they change, every
 # object is rebuilt (make STATIC=1 after make, or make release MJPEG=1 ...).
-CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(DIVX3)|$(MP2)|$(AC3)|$(MOV)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
+CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(DIVX3)|$(WMA)|$(MP2)|$(AC3)|$(MOV)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
 CONFIG_STAMP = $(O)/config
 $(shell mkdir -p $(O); echo '$(subst ','',$(CONFIG))' > $(O)/config.new; \
         if cmp -s $(O)/config.new $(O)/config; then rm -f $(O)/config.new; \
@@ -175,7 +181,7 @@ AVI_INC    = -I./$(A52_DIR)/include
 
 all: $(PLAYERS)
 
-aviplay: $(O)/aviplay.o $(AVI_DIVX3) $(PLAYER_OBJS) $(XVID_LIB) $(AVI_A52) $(CONFIG_STAMP)
+aviplay: $(O)/aviplay.o $(AVI_CODECS) $(PLAYER_OBJS) $(XVID_LIB) $(AVI_A52) $(CONFIG_STAMP)
 	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $(LINKED) $(LDLIBS)
 
 mpegplay: $(O)/mpegplay.o $(PLAYER_OBJS) $(MPEG2_LIB) $(A52_LIB) $(CONFIG_STAMP)
@@ -185,7 +191,7 @@ $(O)/video/player.o: video/player.c video/player.h audio/audio.h third_party/xbm
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
-$(O)/aviplay.o: aviplay.c quicktime.c msmpeg4.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
+$(O)/aviplay.o: aviplay.c quicktime.c msmpeg4.h wmadec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(AVI_INC) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
 $(O)/mpegplay.o: mpegplay.c video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP) | $(O)
@@ -213,14 +219,14 @@ $(A52_LIB): $(patsubst %,$(O)/a52/%.o,$(A52_SRCS))
 # tinyvid: both players in one program; their main() is tinyvid.c's
 multi: tinyvid
 
-tinyvid: $(O)/tinyvid.o $(O)/multi/aviplay.o $(AVI_DIVX3) $(O)/multi/mpegplay.o $(PLAYER_OBJS) \
+tinyvid: $(O)/tinyvid.o $(O)/multi/aviplay.o $(AVI_CODECS) $(O)/multi/mpegplay.o $(PLAYER_OBJS) \
          $(XVID_LIB) $(MPEG2_LIB) $(A52_LIB) $(CONFIG_STAMP)
 	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $(LINKED) $(LDLIBS)
 
 $(O)/tinyvid.o: tinyvid.c video/player.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
-$(O)/multi/aviplay.o: aviplay.c quicktime.c msmpeg4.h video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP)
+$(O)/multi/aviplay.o: aviplay.c quicktime.c msmpeg4.h wmadec.h video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(AVI_INC) -DTINYVID_MULTI $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
@@ -234,8 +240,12 @@ $(O)/audio/%.o: audio/%.c audio/audio.h Makefile $(CONFIG_STAMP)
 
 # Xvid's own code is compiled with its own (gnu89) defaults and no extra warnings.
 # DivX 3 decoder: uses Xvid's internals, so it is built like Xvid
-$(O)/msmpeg4.o: msmpeg4.c msmpeg4.h msmpeg4tab.h $(CONFIG_STAMP) | $(O)
+$(O)/msmpeg4.o: msmpeg4.c msmpeg4.h msmpeg4tab.h vlc.h $(CONFIG_STAMP) | $(O)
 	$(CC) $(BASE) $(CFLAGS) $(XVID_ARCH) -I./third_party/xvidcore/src -c -o $@ $<
+
+# WMA decoder
+$(O)/wmadec.o: wmadec.c wmadec.h wmatab.h vlc.h $(CONFIG_STAMP) | $(O)
+	$(CC) $(BASE) $(CFLAGS) -c -o $@ $<
 
 $(O)/xvid/%.o: third_party/xvidcore/src/%.c $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
@@ -269,7 +279,7 @@ SHA256SUM ?= sha256sum
 release: $(PLAYERS) tinyvid
 	@VERSION="$(VERSION)" CC="$(CC)" O="$(O)" STATIC="$(STATIC)" UPX="$(UPX)" \
 	 SHA256SUM="$(SHA256SUM)" CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)" \
-	 OPTIONS="STATIC=$(STATIC) XSHM=$(XSHM) MJPEG=$(MJPEG) DIVX3=$(DIVX3) MP2=$(MP2) AC3=$(AC3) MOV=$(MOV) SMALL_FONTS=$(SMALL_FONTS) AUDIO=$(strip $(AUDIO))" \
+	 OPTIONS="STATIC=$(STATIC) XSHM=$(XSHM) MJPEG=$(MJPEG) DIVX3=$(DIVX3) WMA=$(WMA) MP2=$(MP2) AC3=$(AC3) MOV=$(MOV) SMALL_FONTS=$(SMALL_FONTS) AUDIO=$(strip $(AUDIO))" \
 	 sh tools/release.sh
 
 # Source archive of what is checked in (git archive), with its .sha256.
@@ -292,9 +302,9 @@ uninstall:
 	cd $(DESTDIR)$(BINDIR) && rm -f $(PLAYERS) tinyvid tinyvid.sh
 
 # Test build: simulated sound device + trace output (see tests/run.sh).
-aviplay-sim: aviplay.c quicktime.c video/player.c video/player.h tests/audio_sim.c $(AVI_DIVX3) $(XVID_LIB) $(AVI_A52)
+aviplay-sim: aviplay.c quicktime.c video/player.c video/player.h tests/audio_sim.c $(AVI_CODECS) $(XVID_LIB) $(AVI_A52)
 	$(CC) $(CPPFLAGS) $(AVI_INC) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DTINYVID_TRACE -o $@ \
-		aviplay.c video/player.c tests/audio_sim.c $(AVI_DIVX3) $(XVID_LIB) $(AVI_A52) $(LDBASE) $(LDFLAGS) $(LDLIBS)
+		aviplay.c video/player.c tests/audio_sim.c $(AVI_CODECS) $(XVID_LIB) $(AVI_A52) $(LDBASE) $(LDFLAGS) $(LDLIBS)
 
 mpegplay-sim: mpegplay.c video/player.c video/player.h tests/audio_sim.c $(MPEG2_LIB) $(A52_LIB)
 	$(CC) $(CPPFLAGS) $(MPEG_INC) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DTINYVID_TRACE -o $@ \
