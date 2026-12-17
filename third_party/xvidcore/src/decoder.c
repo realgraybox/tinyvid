@@ -1764,6 +1764,9 @@ repeat:
       image_printf(&dec->cur, dec->edged_width, dec->height, 16, 16,
             "broken b-frame, tpp=%i tbp=%i", dec->time_pp, dec->time_bp);
       if (stats) stats->type = XVID_TYPE_NOTHING;
+    } else if (frame->general & XVID_DEC_DROP) {
+      /* tinyvid: a B-frame nothing refers to, not wanted: not decoded */
+      if (stats) stats->type = XVID_TYPE_NOTHING;
     } else {
       decoder_bframe(dec, &bs, quant, fcode_forward, fcode_backward);
       decoder_output(dec, &dec->cur, dec->mbs, frame, stats, coding_type, quant);

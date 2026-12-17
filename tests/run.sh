@@ -339,6 +339,28 @@ OPTS=      play 7 div3_mp3.avi
 OPTS="-s 13.3" play 5 div3_mp3.avi
 grep 'TRACE seek' tests/trace.txt
 
+echo "== a slow machine: 1080p50 with a quarter of one CPU; behind, frames are dropped"
+echo "   (B-frames not decoded, no pictures for late frames, a jump to a key frame)"
+if command -v taskset > /dev/null; then
+    SLOW="-f lavfi -i testsrc2=size=1920x1080:rate=50 -f lavfi -i sine=frequency=500:sample_rate=48000 -t 12"
+    [ -f $C/slow_xvid.avi ] || ffmpeg -v error -y $SLOW -c:v libxvid -vtag XVID -bf 2 -q:v 4 -g 250 \
+        -c:a libmp3lame -b:a 128k $C/slow_xvid.avi
+    [ -f $C/slow_mpeg2.mpg ] || ffmpeg -v error -y $SLOW -c:v mpeg2video -bf 2 -q:v 4 -g 25 \
+        -c:a mp2 -b:a 192k -f vob $C/slow_mpeg2.mpg
+    make -s aviplay-sim mpegplay-sim
+    BUSY=
+    for i in 1 2 3; do taskset -c 0 sh -c 'while :; do :; done' & BUSY="$BUSY $!"; done
+    for x in aviplay-sim:slow_xvid.avi mpegplay-sim:slow_mpeg2.mpg; do
+        timeout 10 taskset -c 0 ./${x%%:*} $C/${x#*:} 2> tests/trace.txt || true
+        printf '%s: %s pictures; ' ${x#*:} $(grep -c 'TRACE pts' tests/trace.txt)
+        python3 tests/analyse.py tests/trace.txt | grep '^seg 1'
+    done
+    kill $BUSY 2> /dev/null || true
+    wait $BUSY 2> /dev/null || true
+else
+    echo "   (no taskset: skipped)"
+fi
+
 echo "== aviplay: two files of different sizes in a row, with subtitles (UTF-8 with"
 echo "   tags and a long line, Windows-1252, UTF-16), resized meanwhile; AddressSanitizer"
 [ -f $C/pal169.avi ] || ffmpeg -v error -y -f lavfi -i "testsrc2=size=720x576:rate=25" \

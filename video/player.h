@@ -58,7 +58,14 @@ struct vframe {
     int      bpp;           /* bytes per pixel: 4 or 2 */
     int      interlaced;    /* set by the source: this picture is two fields
                                (the player then deinterlaces it, 'd') */
+    double   skip_before;   /* set by the player for each video() call:
+                               frames before this time will not be shown
+                               (playing is behind), so the source need not
+                               make their pictures, may leave out frames
+                               nothing else needs (B-frames) and may jump to
+                               a key frame up to this time. Else NO_SKIP. */
 };
+#define NO_SKIP (-1e30)
 extern struct vframe VF;
 
 struct source {

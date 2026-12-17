@@ -82,8 +82,19 @@
 #endif
 
 struct vinfo VI;
-struct vframe VF;
+struct vframe VF = { NULL, 0, 0, 0, 0, NO_SKIP };
+
 static const struct source *S;      /* the player for the open file */
+
+/* The next frame from the source; frames before skip are not shown. */
+static int next_frame(double *pts, double skip)
+{
+    int r;
+    VF.skip_before = skip;
+    r = S->video(pts);
+    VF.skip_before = NO_SKIP;
+    return r;
+}
 static const struct source *const *SRCS;   /* all players in this program */
 static int NSRCS;
 static const char *prog = "tinyvid";
@@ -1742,7 +1753,7 @@ static void do_seek(void)
      * pts without showing anything */
     V.have = V.eof = 0;
     for (;;) {
-        int r = S->video(&t);
+        int r = next_frame(&t, pts - 0.5 / VI.fps);
         if (r < 0) {
             V.eof = 1;
             break;
@@ -1869,7 +1880,7 @@ static void step_frame(void)
     if (!P.paused)
         toggle_pause();
     while (!V.have && !V.eof) {
-        int r = S->video(&V.pts);
+        int r = next_frame(&V.pts, NO_SKIP);
         if (r < 0)
             V.eof = 1;
         V.pic = r > 0;
@@ -2141,7 +2152,14 @@ static int play(double start)
         audio_fill();
 
         if (!V.have && !V.eof) {
-            int r = S->video(&V.pts);
+            /* Behind (decoding can't keep up): frames more than two frames
+             * late won't be shown, so the source can skip work for them;
+             * but a picture at least every 0.25 s, as below. */
+            double skip = NO_SKIP;
+            int r;
+            if (!V.preview && !P.paused && now_s() - V.last_shown < 0.25)
+                skip = clock_now() - 2.0 / VI.fps;
+            r = next_frame(&V.pts, skip);
             if (r < 0) {
                 V.eof = 1;
             } else {
