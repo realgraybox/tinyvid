@@ -281,6 +281,14 @@ decodes them (`video/player.h` says how).
   apart (that costs up to ~0.2 s of decoding at 720x304).
 - **Pause and mute** throw away the queued sound and restart it at the exact
   sample that was being heard, so they act at once and stay in sync.
+- **A machine too slow for the file.** When decoding falls behind, frames
+  that would be shown too late are skipped as cheaply as each decoder allows:
+  no picture is made for them, B-frames (which nothing refers to) are not
+  decoded, and aviplay goes on from a key frame if one lies before the
+  clock (late Motion-JPEG frames are not decoded at all). A picture is
+  still shown at least every 0.25 s. Picture and sound so stay together:
+  the picture comes in fewer frames, instead of falling ever further
+  behind. Jumps gain from it too.
 - **A sound device that doesn't play.** If the sound clock stands still for
   2 s, the player says "No sound" and goes on without it, timed by the
   system clock. That happens when another program has the sound card to

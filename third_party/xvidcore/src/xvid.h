@@ -261,7 +261,7 @@ typedef struct {
 #define XVID_DERINGY       (1<<6) /* perform luma deringing, requires deblocking to work */
 
 #define XVID_DEC_FAST      (1<<29) /* disable postprocessing to decrease cpu usage *todo* */
-#define XVID_DEC_DROP      (1<<30) /* drop bframes to decrease cpu usage *todo* */
+#define XVID_DEC_DROP      (1<<30) /* drop bframes to decrease cpu usage (tinyvid: done) */
 #define XVID_DEC_PREROLL   (1<<31) /* decode as fast as you can, don't even show output *todo* */
 
 typedef struct {

@@ -781,6 +781,7 @@ static int avi_setup(const char *path)
 static struct {
     void    *xvid;
     void    *divx3;                 /* ms_dec */
+    int      late;                  /* this frame won't be shown: no picture */
     uint8_t *buf;                   /* compressed frame (+ padding) */
     int      next;                  /* next chunk to decode */
     int      discont;               /* first decode after a jump */
@@ -982,13 +983,15 @@ static int xvid_feed(uint8_t *bs, int len)
         /* An AVI holds one frame per chunk in decode order (VfW style):
          * low-delay mode handles packed B-frames and placeholders. */
         fr.general = XVID_LOWDELAY;
+        if (V.late)                 /* not shown: no B-frames, no picture */
+            fr.general |= XVID_DEC_DROP;
         if (V.discont) {
             fr.general |= XVID_DISCONTINUITY;
             V.discont = 0;
         }
         fr.bitstream = bs;
         fr.length = len;
-        if (VF.buf) {
+        if (VF.buf && !V.late) {
             fr.output.plane[0] = VF.buf;
             fr.output.stride[0] = VF.stride;
             fr.output.csp = VF.format == PIX_BGRA32 ? XVID_CSP_BGRA
@@ -1006,7 +1009,7 @@ static int xvid_feed(uint8_t *bs, int len)
             video_set_par(st.data.vol.par, st.data.vol.par_width,
                           st.data.vol.par_height);
         } else if (st.type > 0) {
-            got = VF.buf != NULL;
+            got = VF.buf != NULL && !V.late;
         }
         if (used == 0)
             break;
@@ -1032,6 +1035,10 @@ static int divx3_decode(const uint8_t *bs, int len)
 {
     if (!VF.buf)
         return 0;
+    if (V.late) {                   /* decoded all the same: P-frames need it */
+        ms_decode(V.divx3, bs, len, NULL, 0, 0);
+        return 0;
+    }
     return ms_decode(V.divx3, bs, len, VF.buf, VF.stride,
                      VF.format == PIX_BGRA32 ? XVID_CSP_BGRA :
                      VF.format == PIX_RGB565 ? XVID_CSP_RGB565 : XVID_CSP_RGB555) > 0;
@@ -1058,7 +1065,7 @@ static int video_decode(int i)
 
 #ifdef WITH_MJPEG
     if (avi.vcodec == VC_MJPEG)
-        return mjpeg_decode(V.buf, (int)c->size);
+        return V.late ? 0 : mjpeg_decode(V.buf, (int)c->size);
 #endif
     if (avi.vcodec == VC_DIVX3)
         return divx3_decode(V.buf, (int)c->size);
@@ -1168,10 +1175,32 @@ static double avi_seek(double t, double from)
 
 static int avi_video(double *pts)
 {
+    double t;
+    int r;
+
     if (V.next >= avi.v.n)
         return -1;
-    *pts = (V.next - avi.v_delay) / avi.fps;
-    return video_decode(V.next++);
+    t = (V.next - avi.v_delay) / avi.fps;
+    if (t < VF.skip_before) {
+        /* Behind: if there is a key frame up to skip_before, go on from
+         * there; the frames before it would not be shown. Motion-JPEG
+         * (every frame a key frame) then decodes no late frame. */
+        int k = (int)(VF.skip_before * avi.fps + 1e-6) + avi.v_delay;
+        if (k >= avi.v.n)
+            k = avi.v.n - 1;
+        for (; k > V.next; k--)
+            if (video_is_key(k)) {
+                V.next = k;
+                V.discont = 1;
+                t = (k - avi.v_delay) / avi.fps;
+                break;
+            }
+    }
+    *pts = t;
+    V.late = t < VF.skip_before;
+    r = video_decode(V.next++);
+    V.late = 0;
+    return r;
 }
 
 /* ======================================================================

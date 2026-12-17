@@ -598,6 +598,14 @@ static int mp_video(double *pts)
             M.have_seq = 1;
             new_sequence();
             break;
+        case STATE_PICTURE:
+            /* Behind: a B picture (nothing refers to it) that will not be
+             * shown is not decoded; it is shown at the expected time */
+            mpeg2_skip(M.dec, VF.skip_before > NO_SKIP && M.next_pts != PTS_NONE &&
+                       pts_to_t(M.next_pts) < VF.skip_before &&
+                       (M.info->current_picture->flags & PIC_MASK_CODING_TYPE) ==
+                           PIC_FLAG_CODING_TYPE_B);
+            break;
         case STATE_SLICE:
         case STATE_END:
         case STATE_INVALID_END:
@@ -632,6 +640,8 @@ static int mp_video(double *pts)
                 if (t == PTS_NONE)
                     break;          /* no time yet: wait for a stamped one */
                 *pts = pts_to_t(t);
+                if ((M.info->display_picture->flags & PIC_FLAG_SKIP) || *pts < VF.skip_before)
+                    return 0;       /* not decoded, or not to be shown */
                 if (VF.buf && M.rgb) {
                     copy_picture(M.info->display_fbuf->buf[0]);
                     /* two fields: coded as field pictures, or a frame of
