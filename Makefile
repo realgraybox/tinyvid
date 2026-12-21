@@ -232,7 +232,11 @@ $(O)/ffmpeg/%.o: $(FF_DIR)/%.c $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(BASE) $(CFLAGS) $(FF_FLAGS) -c -o $@ $<
 
-$(FF_LIB): $(FF_OBJS)
+# lrintf and llrint for an older uClibc, which lacks them
+$(O)/libm_compat.o: libm_compat.c $(CONFIG_STAMP) | $(O)
+	$(CC) $(BASE) $(CFLAGS) -fno-builtin -c -o $@ $<
+
+$(FF_LIB): $(FF_OBJS) $(O)/libm_compat.o
 	rm -f $@
 	$(AR) rcs $@ $^
 

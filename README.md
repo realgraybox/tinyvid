@@ -396,6 +396,7 @@ manager to test EWMH fullscreen.
                   aactab.h: its tables, made by tools/gen_aactab.py
     vlc.h         bit reader and code tables for these decoders
     h264dec.c     H.264 for mp4play: FFmpeg's decoder, pictures to RGB
+    libm_compat.c lrintf and llrint for an older uClibc (FFmpeg uses them)
     quicktime.c   QuickTime / MP4 movie headers into aviplay's chunk
                   lists (included by aviplay.c)
     mpegplay.c    MPEG program stream and video stream reading and
