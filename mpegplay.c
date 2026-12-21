@@ -958,11 +958,26 @@ static int mpa_rate(const uint8_t *b, int n)
     return 0;
 }
 
+/* An H.264 sequence parameter set (a start code, NAL type 7, a known
+ * profile): no MPEG-1/2 slice start looks like that */
+static int h264_sps_in(const uint8_t *d, int n)
+{
+    int i;
+    for (i = 0; i + 4 < n; i++)
+        if (!d[i] && !d[i + 1] && d[i + 2] == 1 && (d[i + 3] & 0x9f) == 7) {
+            switch (d[i + 4]) {
+            case 66: case 77: case 88: case 100: case 110: case 122: case 244:
+                return 1;
+            }
+        }
+    return 0;
+}
+
 static int mp_open(const char *path)
 {
     pkt_t p;
     int64_t vpts = PTS_NONE, apts = PTS_NONE, last = PTS_NONE;
-    int best = 0, rank = 9, arate = 0, pics_after = 0;
+    int best = 0, rank = 9, arate = 0, pics_after = 0, h264 = 0;
     long long from;
     const char *what = "";
 
@@ -1053,11 +1068,18 @@ static int mp_open(const char *path)
         if (state == STATE_BUFFER) {
             if (ps_next_of(F.vr, F.vid, &p) < 0 || p.pos > 8 * 1024 * 1024)
                 break;
+            if (!h264)
+                h264 = h264_sps_in(p.data, p.len);
             mpeg2_buffer(M.dec, p.data, p.data + p.len);
         } else if (state == STATE_SEQUENCE) {
             M.have_seq = 1;
             new_sequence();
         }
+    }
+    if (!M.have_seq && h264) {
+        fprintf(stderr, "%s: H.264 video in an MPEG program stream, not supported\n"
+                "  (ffmpeg -i in.mpg -c:v libx264 -crf 20 -c:a aac out.mp4 makes a copy mp4play plays)\n", path);
+        return -1;
     }
     if (!M.have_seq) {
         fprintf(stderr, "%s: no MPEG video sequence header found\n", path);

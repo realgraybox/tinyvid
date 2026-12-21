@@ -696,6 +696,72 @@ for o in "-s 3.3" "-s 7.9"; do
 done
 rm -f tests/dump.raw tests/ref.raw wmvplay-sim
 
+echo "== odd files, as in samples.ffmpeg.org: each plays as its well-formed twin"
+make -s aviplay-sim mp4play-sim wmvplay-sim mpegplay
+O=tests/clips/odd; mkdir -p $O
+# an AVI whose MP3 header says 0 channels and half the rate (tij-h264.avi)
+[ -f $O/mp3.avi ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 \
+    -f lavfi -i sine=frequency=1000:sample_rate=44100:beep_factor=4 -t 8 -c:v mpeg4 -vtag XVID \
+    -c:a libmp3lame -b:a 128k -ac 2 $O/mp3.avi
+# an ASF whose first video stream has no frames (wma2failure.wmv)
+[ -f $O/two.wmv ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 \
+    -f lavfi -i testsrc=size=320x240:rate=25 -f lavfi -i sine=frequency=1000:sample_rate=44100 -t 4 \
+    -map 0 -map 1 -map 2 -c:v msmpeg4 -c:a wmav2 $O/two.wmv
+# a QuickTime file that starts with a preview (pnot, PICT), no ftyp (pict0162.mov)
+[ -f $O/src.mov ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=160x120:rate=15 \
+    -f lavfi -i sine=frequency=700:sample_rate=7875 -t 4 -c:v mpeg4 -c:a pcm_s16be \
+    -movflags +faststart -f mov $O/src.mov
+# H.264 in an MPEG program stream (Aladin.mpg)
+[ -f $O/h264ps.mpg ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=352x240:rate=30000/1001 \
+    -f lavfi -i sine=sample_rate=44100 -t 4 -c:v libx264 -c:a mp2 -f vob $O/h264ps.mpg
+python3 - $O <<'EOF2'
+import struct, sys
+o = sys.argv[1]
+d = bytearray(open(o + '/mp3.avi', 'rb').read())
+w = d.find(b'strf', d.find(b'auds')) + 8
+d[w + 2:w + 8] = struct.pack('<HI', 0, 22050)
+open(o + '/mp3_badhdr.avi', 'wb').write(d)
+d = bytearray(open(o + '/two.wmv', 'rb').read())
+i = d.find(bytes([0x91,0x07,0xDC,0xB7,0xB7,0xA9,0xCF,0x11,0x8E,0xE6,0x00,0xC0,0x0C,0x20,0x53,0x65]))
+d[i + 72] = (d[i + 72] & 0x80) | 5        # its first video stream: number 5, no frames
+open(o + '/empty_first.wmv', 'wb').write(d)
+d = open(o + '/src.mov', 'rb').read()
+fl = struct.unpack('>I', d[:4])[0]; rest = bytearray(d[fl:])
+pre = struct.pack('>I4sIH4sH', 20, b'pnot', 0, 0, b'PICT', 1) + struct.pack('>I4s', 108, b'PICT') + bytes(100)
+i = 0
+while (i := rest.find(b'stco', i)) >= 0:
+    for k in range(struct.unpack('>I', rest[i + 8:i + 12])[0]):
+        q = i + 12 + 4 * k
+        rest[q:q + 4] = struct.pack('>I', struct.unpack('>I', rest[q:q + 4])[0] + len(pre) - fl)
+    i += 4
+open(o + '/pnot.mov', 'wb').write(pre + rest)
+EOF2
+for f in mp3.avi mp3_badhdr.avi; do
+    for o in "" "-s 4.5"; do
+        timeout 5 env SIM_DUMP=tests/$f${o:+-jump}.raw ./aviplay-sim $o $O/$f 2>tests/trace.txt || true
+        [ -z "$o" ] && grep -v TRACE tests/trace.txt | grep -v SIM
+    done
+done
+python3 - <<'EOF2'
+r = []
+for o in ('', '-jump'):
+    a = open('tests/mp3.avi%s.raw' % o, 'rb').read(); b = open('tests/mp3_badhdr.avi%s.raw' % o, 'rb').read()
+    n = min(len(a), len(b))
+    r.append('%s: %s (%d samples)' % (o and 'after a jump' or 'from the start', 'the same' if n > 100000 and a[:n] == b[:n] else 'DIFFERENT', n // 4))
+print('mp3_badhdr.avi against mp3.avi, sound: ' + ', '.join(r))
+EOF2
+rm -f tests/mp3*.raw
+timeout 6 ./wmvplay-sim $O/empty_first.wmv 2>tests/trace.txt || true
+grep -v TRACE tests/trace.txt | grep -v SIM
+sed "s/'v:0'/'v:1'/" tests/chunkcheck.py > tests/chunkcheck1.py
+python3 tests/chunkcheck1.py tests/trace.txt $O/empty_first.wmv 2>/dev/null
+rm -f tests/chunkcheck1.py
+timeout 6 ./mp4play-sim $O/pnot.mov 2>tests/trace.txt || true
+grep -v TRACE tests/trace.txt | grep -v SIM
+python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
+./mpegplay -n $O/h264ps.mpg || true
+rm -f wmvplay-sim
+
 echo "== aviplay, mp4play, wmvplay: each says which player plays the others' files"
 make -s aviplay mp4play wmvplay
 ./aviplay -n $C/h264_film.mp4 || true

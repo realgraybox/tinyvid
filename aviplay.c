@@ -113,11 +113,12 @@ static uint16_t be16(const uint8_t *p)
     return (uint16_t)(p[0] << 8 | p[1]);
 }
 
-#ifndef NO_MOV
 static uint32_t be32(const uint8_t *p)
 {
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
+
+#ifndef NO_MOV
 
 static long long be64(const uint8_t *p)
 {
@@ -585,6 +586,7 @@ static void avi_close(void)
 #ifndef NO_ASF
     free(ASF.ds_buf);
     ASF.ds_buf = NULL;
+    asf_vfree();
 #endif
     free(avi.a_start);
     free(avi.v_extra);
@@ -690,8 +692,40 @@ static int avi_setup(const char *path);
 /* An MP4 / QuickTime file's start: one of its top-level atoms */
 static int mp4_head(const uint8_t *h)
 {
-    return !memcmp(h + 4, "ftyp", 4) || !memcmp(h + 4, "moov", 4) ||
-           !memcmp(h + 4, "mdat", 4) || !memcmp(h + 4, "wide", 4);
+    static const char t[] = "ftypmoovmdatwidefreeskippnotPICTjunkuuid";
+    int i;
+    for (i = 0; t[i]; i += 4)
+        if (!memcmp(h + 4, t + i, 4))
+            return 1;
+    return 0;
+}
+
+/* Or any other start shaped like QuickTime atoms: is there a 'moov' among
+ * the first top-level atoms? (Older QuickTime files begin with what their
+ * writer liked.) */
+static int qt_walk(FILE *f, const uint8_t *h)
+{
+    uint8_t a[16];
+    foff_t at = 0;
+    int i, k;
+
+    memcpy(a, h, 16);
+    for (k = 0; k < 32; k++) {
+        uint64_t size = be32(a);
+        for (i = 4; i < 8; i++)
+            if (a[i] < 0x20 || a[i] > 0x7e)
+                return 0;
+        if (!memcmp(a + 4, "moov", 4))
+            return 1;
+        if (size == 1)
+            size = ((uint64_t)be32(a + 8) << 32) | be32(a + 12);
+        if (size < 8 || at + (foff_t)size + 8 > avi.file_size)
+            return 0;
+        at += (foff_t)size;
+        if (seek_to(f, at) != 0 || fread(a, 1, 16, f) < 8)
+            return 0;
+    }
+    return 0;
 }
 
 /* An ASF file's start: its header object's GUID */
@@ -724,7 +758,7 @@ static int avi_open(const char *path)
     memset(h, 0, sizeof(h));
     if (fread(h, 1, 16, f) < 12 || rd32(h) != FCC('R','I','F','F') ||
         rd32(h + 8) != FCC('A','V','I',' ')) {
-        if (mp4_head(h)) {
+        if (mp4_head(h) || qt_walk(f, h)) {
 #ifndef NO_MOV
             return qt_open(path) < 0 ? -1 : avi_setup(path);
 #else
@@ -1966,6 +2000,38 @@ static int avi_open_all(const char *path)
         }
     }
 #endif
+
+    /* MPEG audio: rate and channels from the first frame, where a header
+     * says otherwise (or 0) */
+    if (avi.acodec == AC_MPA && avi.a.n) {
+        static mp3dec_t d;
+        mp3dec_frame_info_t fi;
+        uint8_t *b = xrealloc(NULL, 16384);
+        int len = 0, k;
+        for (k = 0; k < avi.a.n && len < 8192 && avi.a.c[k].size <= 16384u - (unsigned)len; k++) {
+            if (chunk_read(&avi.a, k, b + len) < 0)
+                break;
+#ifndef NO_ASF
+            if (avi.asf)
+                asf_unspread(b + len, (int)avi.a.c[k].size);
+#endif
+            len += (int)avi.a.c[k].size;
+        }
+        mp3dec_init(&d);
+        memset(&fi, 0, sizeof(fi));
+        if (len > 0)
+            mp3dec_decode_frame(&d, b, len, NULL, &fi);
+        free(b);
+        if (fi.hz > 0 && fi.hz != avi.a_srate && avi.a_srate > 0) {
+            for (k = 0; k < avi.a.n; k++)
+                avi.a_start[k] = avi.a_start[k] * fi.hz / avi.a_srate;
+            avi.a_srate = fi.hz;
+        } else if (fi.hz > 0) {
+            avi.a_srate = fi.hz;
+        }
+        if (fi.channels > 0)
+            avi.a_channels = fi.channels;
+    }
 
     fprintf(stderr, "%s: %dx%d %.3f fps %s%.4s, %d frames (%d:%02d)",
             path, VI.width, VI.height, avi.fps, avi.mov ? "QuickTime " : avi.asf ? "ASF " : "",
