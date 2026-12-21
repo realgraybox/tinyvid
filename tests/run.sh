@@ -201,9 +201,10 @@ EOF2
     rm -f $C/big_odml.avi       # 2.7 GB; made again next time
 fi
 
-echo "== aviplay: QuickTime (.mov) and MP4: sound against ffmpeg's decoding, timing, jumps"
+echo "== mp4play: QuickTime (.mov) and MP4: sound against ffmpeg's decoding, timing, jumps"
 # Motion-JPEG too: a player built with MJPEG=1 for this part
-make -s O=build-mjpeg MJPEG=1 aviplay-sim && mkdir -p tests/bin && mv aviplay-sim tests/bin/aviplay-mjpeg-sim
+make -s O=build-mjpeg MJPEG=1 aviplay-sim mp4play-sim && mkdir -p tests/bin &&
+    mv aviplay-sim tests/bin/aviplay-mjpeg-sim && mv mp4play-sim tests/bin/mp4play-mjpeg-sim
 QV="-f lavfi -i testsrc2=size=320x240:rate=25 -f lavfi -i sine=frequency=1000:sample_rate=44100:beep_factor=4 -t 10"
 qt() { n=$1; shift; [ -f $C/$n ] || ffmpeg -v error -y $QV "$@" $C/$n; }
 qt qt_twos.mov -c:v mpeg4 -q:v 3 -c:a pcm_s16be                    # movie header at the end
@@ -216,7 +217,7 @@ qt qt_bframes.mov -c:v mpeg4 -q:v 3 -bf 2 -c:a pcm_s16be            # edit list:
 qt qt_mjpeg_u8.mov -c:v mjpeg -q:v 3 -c:a pcm_u8 -ac 1 -ar 11025
 qt iso_mp4v_mp3.mp4 -c:v mpeg4 -q:v 3 -c:a libmp3lame
 qt qt_vorbis.mov -c:v mpeg4 -vtag DIVX -q:v 3 -c:a libvorbis       # sound not played
-qt h264_aac.mp4 -c:v libx264 -c:a aac                               # AAC; H.264: mp4play's
+qt h264_aac.mp4 -c:v libx264 -c:a aac
 qt mp4v_aac_mono.mp4 -c:v mpeg4 -q:v 3 -c:a aac -ac 1 -ar 48000
 [ -f $C/h264_aac51.mp4 ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 \
     -f lavfi -i "aevalsrc=0.4*sin(440*2*PI*t)|0.3*sin(660*2*PI*t)|0.2*sin(300*2*PI*t)|0.1*sin(60*2*PI*t)|0.2*sin(800*2*PI*t)|0.2*sin(500*2*PI*t):s=48000:c=5.1" \
@@ -226,7 +227,7 @@ for f in qt_twos.mov qt_divx_sowt.mov qt_ulaw.mov qt_ima4.mov qt_mp3.mov qt_ac3.
          mp4v_aac_mono.mp4 h264_aac51.mp4; do
     echo "== $f"
     rm -f tests/dump.raw
-    SIM_DUMP=tests/dump.raw timeout 12 tests/bin/aviplay-mjpeg-sim $C/$f 2>tests/trace.txt || true
+    SIM_DUMP=tests/dump.raw timeout 12 tests/bin/mp4play-mjpeg-sim $C/$f 2>tests/trace.txt || true
     grep -v TRACE tests/trace.txt | grep -v SIM
     if [ -s tests/dump.raw ]; then
         ch=$(ffprobe -v error -select_streams a:0 -show_entries stream=channels -of csv=p=0 $C/$f | tr -d ,)
@@ -238,7 +239,7 @@ for f in qt_twos.mov qt_divx_sowt.mov qt_ulaw.mov qt_ima4.mov qt_mp3.mov qt_ac3.
 done
 for f in qt_ima4.mov qt_bframes.mov qt_mjpeg_u8.mov h264_aac51.mp4; do
     echo "== $f: from 4.5 s"
-    timeout 4 tests/bin/aviplay-mjpeg-sim -s 4.5 $C/$f 2>tests/trace.txt || true
+    timeout 4 tests/bin/mp4play-mjpeg-sim -s 4.5 $C/$f 2>tests/trace.txt || true
     python3 tests/analyse.py tests/trace.txt
 done
 echo "== AAC decoder (aacdec.c) alone: ADTS streams against ffmpeg's decoding"
@@ -613,6 +614,10 @@ python3 tests/analyse.py tests/trace.txt | grep '^seg [1-9]'
 echo "AddressSanitizer errors: $(grep -c 'ERROR: AddressSanitizer' tests/trace.txt)"
 rm -rf mpegplay-sim build-asan
 
+echo "== aviplay and mp4play: each says which player plays the other's files"
+make -s aviplay mp4play
+./aviplay -n $C/h264_film.mp4 || true
+./mp4play -n $C/dx50_pcm.avi || true
 echo "== tinyvid (all players in one program): a mixed list, and tinyvid.sh -t"
 make -s multi
 cp $M/vcd.mpg tests/clips/mpeg_named.avi

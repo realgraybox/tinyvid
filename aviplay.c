@@ -20,20 +20,25 @@
  * 3. This notice may not be removed or altered from any source distribution.
  */
 /*
- * aviplay - a small AVI player.
+ * aviplay and mp4play - small AVI and MP4 / QuickTime players.
+ *
+ * One file for both: aviplay is this file built with NO_MOV (AVI files
+ * only), mp4play built with NO_AVI (MP4 and QuickTime files only, through
+ * quicktime.c); tinyvid has both. The codecs are build options:
  *
  *   video: MPEG-4 ASP (Xvid, DivX 4/5, FMP4) through xvidcore,
  *          DivX 3 (MS-MPEG4 v3) through msmpeg4.c when built with WITH_DIVX3,
+ *          H.264 through h264dec.c (FFmpeg) when built with WITH_H264,
  *          Motion-JPEG through stb_image when built with WITH_MJPEG
  *   audio: MPEG-1/2 Layer III (minimp3), Layer I/II with WITH_MP2,
  *          AC3 (liba52) unless built with NO_AC3, uncompressed PCM
- *          (8/16 bit), u-law and A-law, IMA and Microsoft ADPCM
+ *          (8/16 bit), u-law and A-law, IMA and Microsoft ADPCM, WMA
+ *          with WITH_WMA, AAC with WITH_AAC (MP4)
  *
  * OpenDML (AVI 2.0) files of any size are read: all their RIFF parts,
  * through their own index ('indx' / 'ix##') or by walking the parts.
- * QuickTime (.mov) files too, unless built with NO_MOV: quicktime.c.
  *
- * This file reads AVI files and decodes them; the window, keys, sound
+ * This file reads the files and decodes them; the window, keys, sound
  * output and clock are tinyvid's shared player (video/player.c).
  */
 #define _XOPEN_SOURCE 500
@@ -570,6 +575,13 @@ static void avi_close(void)
 
 static int avi_setup(const char *path);
 
+/* NO_AVI (mp4play): the AVI reading below is left out by the compiler */
+#ifdef NO_AVI
+#define AVI_FILES 0
+#else
+#define AVI_FILES 1
+#endif
+
 static int avi_open(const char *path)
 {
     FILE *f;
@@ -594,8 +606,19 @@ static int avi_open(const char *path)
 #ifndef NO_MOV
         if (qt_is(h, 12))
             return qt_open(path) < 0 ? -1 : avi_setup(path);
+        fprintf(stderr, AVI_FILES ? "%s: not an AVI, MP4 or QuickTime file\n"
+                                  : "%s: not an MP4 or QuickTime file\n", path);
+#else
+        if (!memcmp(h + 4, "ftyp", 4) || !memcmp(h + 4, "moov", 4) ||
+            !memcmp(h + 4, "mdat", 4) || !memcmp(h + 4, "wide", 4))
+            fprintf(stderr, "%s: an MP4 or QuickTime file: mp4play plays it\n", path);
+        else
+            fprintf(stderr, "%s: not an AVI file\n", path);
 #endif
-        fprintf(stderr, "%s: not an AVI file\n", path);
+        return -1;
+    }
+    if (!AVI_FILES) {
+        fprintf(stderr, "%s: an AVI file: aviplay plays it\n", path);
         return -1;
     }
     riff_end = 8 + (foff_t)rd32(h + 4);
@@ -663,15 +686,16 @@ static int avi_setup(const char *path)
 #endif
 #ifndef WITH_H264
 #if defined(WITH_AAC) && !defined(NO_MOV)
-    /* aviplay has no H.264 decoder (mp4play has): MP4 films play their
-     * sound with a black picture */
+    /* built without H.264 (H264=0): MP4 films play their sound with a
+     * black picture */
     if (avi.vcodec == VC_H264 && avi.mov)
-        fprintf(stderr, "%s: H.264 video (%.4s): mp4play plays it; sound only here\n",
-                path, (const char *)&avi.fourcc);
+        fprintf(stderr, "%s: H.264 video (%.4s) was not compiled in (make H264=1); "
+                "sound only\n", path, (const char *)&avi.fourcc);
     else
 #endif
     if (avi.vcodec == VC_H264) {
-        fprintf(stderr, "%s: H.264 video (%.4s): mp4play plays it\n",
+        fprintf(stderr, avi.mov ? "%s: H.264 video (%.4s) was not compiled in (make H264=1)\n"
+                                : "%s: H.264 video (%.4s) was not compiled in (make AVI_H264=1)\n",
                 path, (const char *)&avi.fourcc);
         return -1;
     }
@@ -752,7 +776,7 @@ static int avi_setup(const char *path)
         }
     }
 
-    if (!avi.mov)
+    if (AVI_FILES && !avi.mov)
         avi_find_chunks();
     else if (avi.astream < 0)
         avi.a.n = 0;                    /* sound not played */
@@ -1852,44 +1876,51 @@ static int avi_open_all(const char *path)
     return 0;
 }
 
+/* How sure each player is that it plays a file: 2 by its first bytes,
+ * 1 by its name only */
+#ifndef NO_AVI
 static int avi_probe(const uint8_t *b, int n, const char *path)
 {
     if (n >= 12 && !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "AVI ", 4))
         return 2;
-#ifndef NO_MOV
-    if (qt_is(b, n))
-        return 2;
-    return has_extension(path, ".avi .divx .mov .qt .mp4 .m4v") ? 1 : 0;
-#else
     return has_extension(path, ".avi .divx") ? 1 : 0;
-#endif
 }
 
 #ifndef TINYVID_MULTI
 static
 #endif
 const struct source aviplay_source = {
-#if defined(WITH_H264) && !defined(TINYVID_MULTI)
-    "mp4play", "file.mp4",
-#else
     "aviplay", "file.avi",
-#endif
     avi_open_all, avi_close_all, avi_video, avi_seek,
     avi_audio_seek, avi_audio_read, avi_probe,
 };
+#endif
 
-#if defined(WITH_H264) && defined(TINYVID_MULTI)
-/* tinyvid run as mp4play: the same player under that name */
+#ifndef NO_MOV
+static int mp4_probe(const uint8_t *b, int n, const char *path)
+{
+    if (qt_is(b, n))
+        return 2;
+    return has_extension(path, ".mp4 .m4v .mov .qt") ? 1 : 0;
+}
+
+#ifndef TINYVID_MULTI
+static
+#endif
 const struct source mp4play_source = {
     "mp4play", "file.mp4",
     avi_open_all, avi_close_all, avi_video, avi_seek,
-    avi_audio_seek, avi_audio_read, avi_probe,
+    avi_audio_seek, avi_audio_read, mp4_probe,
 };
 #endif
 
 #ifndef TINYVID_MULTI               /* in tinyvid, tinyvid.c has main() */
 int main(int argc, char **argv)
 {
+#ifdef NO_AVI
+    return player_main(argc, argv, &mp4play_source);
+#else
     return player_main(argc, argv, &aviplay_source);
+#endif
 }
 #endif

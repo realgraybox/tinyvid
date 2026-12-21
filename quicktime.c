@@ -20,8 +20,8 @@
  * 3. This notice may not be removed or altered from any source distribution.
  */
 /*
- * QuickTime (.mov) and MP4-family files for aviplay; included by aviplay.c
- * unless it is built with NO_MOV (make MOV=0).
+ * QuickTime (.mov) and MP4-family files for mp4play (and tinyvid);
+ * included by aviplay.c unless it is built with NO_MOV (aviplay).
  *
  * A QuickTime file holds its media in 'mdat' and describes it in 'moov':
  * per track, a sample description (the codec) and sample tables saying
@@ -301,7 +301,7 @@ done:
     QT.video = 1;
 }
 
-/* QuickTime sound formats -> aviplay's (WAVE tags, PCM variants) */
+/* QuickTime sound formats -> aviplay.c's (WAVE tags, PCM variants) */
 static int qt_sound_format(uint32_t fmt, int bits, uint32_t lpcm_flags)
 {
     switch (fmt) {

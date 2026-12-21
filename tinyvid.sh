@@ -29,10 +29,10 @@
 #
 # The player for each file is the first one found:
 #   .avi .divx                 mpv, mplayer, ffplay, aviplay, tinyvid
-#   .mp4 .m4v .mov .qt         mpv, mplayer, ffplay, mp4play (else aviplay), tinyvid
+#   .mp4 .m4v .mov .qt         mpv, mplayer, ffplay, mp4play, tinyvid
 #   .mpg .mpeg .vob .dat .m2v ...   mpv, mplayer, ffplay, mpegplay, tinyvid
 #   others (.mkv ...)          mpv, mplayer, ffplay, tinyvid
-# aviplay, mpegplay, mp4play (aviplay with H.264) and tinyvid (all in one
+# aviplay, mp4play, mpegplay and tinyvid (all in one
 # program) are the small players from tinyvid
 # (https://github.com/realgraybox/tinyvid), for machines that have none of
 # the others; tinyvid looks at the file's
@@ -88,7 +88,7 @@ for f in "$@"; do
   fi
   case $(printf '%s' "$f" | tr 'A-Z' 'a-z') in
     *.avi|*.divx) p=aviplay ;;
-    *.mp4|*.m4v|*.mov|*.qt) p=mp4play; have mp4play || p=aviplay ;;
+    *.mp4|*.m4v|*.mov|*.qt) p=mp4play ;;
     *.mpg|*.mpeg|*.mpe|*.vob|*.dat|*.m2p|*.vro|*.m1v|*.m2v|*.mpv) p=mpegplay ;;
     *) p= ;;
   esac

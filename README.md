@@ -3,22 +3,23 @@
 # tinyvid
 
 Small video players for X11 on Linux: the video counterpart to
-[tinyplay](https://github.com/realgraybox/tinyplay). Each player is one C
-file and plays one family of formats well, with no FFmpeg and no libraries
-beyond Xlib. Sound goes through [audio](https://github.com/realgraybox/audio)
+[tinyplay](https://github.com/realgraybox/tinyplay). Each player plays one
+family of files well (one container and the codecs found in it), with no
+libraries beyond Xlib: the decoders are built in. Sound goes through [audio](https://github.com/realgraybox/audio)
 (PulseAudio/PipeWire, OSS or TinyALSA), and the sound card is the clock, so
 picture and sound stay together. They build with gcc 3.4 and uClibc as small
 static binaries as well as with a current glibc.
 
-    aviplay     AVI of any size (OpenDML too), QuickTime .mov and MP4: Xvid,
-                DivX 4/5 (MPEG-4 ASP), DivX 3, Motion-JPEG; MP3, MP2, AC3, WMA,
-                AAC-LC, PCM, u-law/A-law, IMA/MS ADPCM and Apple IMA4 sound
+    aviplay     AVI of any size (OpenDML too): Xvid, DivX 4/5 (MPEG-4 ASP),
+                DivX 3, Motion-JPEG; MP3, MP2, AC3, WMA, PCM, u-law/A-law,
+                IMA/MS ADPCM sound
+    mp4play     MP4 and QuickTime (.mp4, .m4v, .mov): H.264, MPEG-4 ASP,
+                Motion-JPEG; AAC, MP3, AC3, PCM, u-law/A-law, Apple IMA4
+                sound
     mpegplay    MPEG program streams: .mpg, .vob, VCD .dat with MPEG-1 or
                 MPEG-2 video; MPEG audio, AC3 and LPCM sound; MPEG-1/2
                 video streams (.m1v, .m2v)
-    mp4play     aviplay with H.264 video: MP4 films (.mp4, .m4v, .mov)
-                with AAC sound; FFmpeg 0.6's H.264 decoder, plain C
-    tinyvid     optional: all of them in one program, which picks the
+    tinyvid     optional: all three in one program, which picks the
                 player for each file
     tinyvid.sh  plays any video file with the best player found
 
@@ -31,23 +32,23 @@ files in a row.
 
 | Player | Plays | Decoders | State |
 |---|---|---|---|
-| aviplay | AVI (OpenDML too) and QuickTime .mov / MP4 with MPEG-4 ASP, DivX 3 or MJPEG video | xvidcore, msmpeg4.c, minimp3, liba52, wmadec.c, aacdec.c, stb_image | done |
-| mp4play | the same, and H.264 video (MP4 films) | as aviplay, and FFmpeg 0.6.7's H.264 decoder | done |
+| aviplay | AVI (OpenDML too) with MPEG-4 ASP, DivX 3 or MJPEG video | xvidcore, msmpeg4.c, minimp3, liba52, wmadec.c, stb_image | done |
+| mp4play | MP4 and QuickTime with H.264, MPEG-4 ASP or MJPEG video | FFmpeg 0.6.7's H.264 decoder, xvidcore, aacdec.c, minimp3, liba52, stb_image | done |
 | mpegplay | MPEG-1/2 program streams (.mpg, .vob, .dat), video streams (.m1v, .m2v) | libmpeg2, liba52, minimp3 | done |
 
-Together they cover most legacy video files: AVI films of the Xvid/DivX
-years (AC3 5.1 rips and 1.4 GB+ files included), camera clips in AVI and
-QuickTime (Motion-JPEG or MPEG-4 with PCM, u-law or ADPCM sound), VCDs,
-DVD material and MPEG recordings. Done as well: `.srt` subtitles,
+Together they cover most video files short of the newest: AVI films of
+the Xvid/DivX years (AC3 5.1 rips and 1.4 GB+ files included), MP4 films
+(H.264 and AAC), camera clips in AVI and QuickTime (Motion-JPEG or MPEG-4
+with PCM, u-law or ADPCM sound), VCDs, DVD material and MPEG recordings. Done as well: `.srt` subtitles,
 deinterlacing, `tinyvid.sh`, the single `tinyvid` program.
 
 Being considered: MPEG-TS (`.ts`, `.m2t`) with MPEG-2 video.
 
 Not planned: Matroska (.mkv), HEVC/H.265, HE-AAC's SBR part, WMV and ASF files (.wmv, .asf),
 Flash video (.flv), Ogg Theora (.ogv), MS-MPEG4 v1/v2 (`MP41`, `MP42`), the old
-QuickTime codecs (Sorenson, Cinepak). ffmpeg converts such files to AVI or
-MPEG that these players play (tinyvid.sh prints the command when they
-can't play a file), e.g.
+QuickTime codecs (Sorenson, Cinepak). ffmpeg converts such files to files
+these players play (tinyvid.sh prints the command when they can't play a
+file), e.g.
 
     ffmpeg -i in.mp4 -c:v mpeg4 -vtag XVID -q:v 3 -c:a ac3 -b:a 192k out.avi
 
@@ -56,24 +57,24 @@ libxvid and libmp3lame, `-c:v libxvid -c:a libmp3lame` works as well.
 
 ## Building
 
-    make                    # all players, native build
-    make aviplay            # or one of them (aviplay, mpegplay, mp4play)
+    make                    # the three players, native build
+    make aviplay            # or one of them (aviplay, mp4play, mpegplay)
     make STATIC=1           # static build
     make CC=i386-linux-uclibc-gcc     # i386 / uclibc toolchains link static by default
-    make MJPEG=1 MP2=1      # aviplay: Motion-JPEG and MPEG layer I/II sound
-    make AC3=0              # aviplay without AC3 sound (liba52), ~25 KB less
-    make MOV=0              # aviplay without QuickTime files, ~8 KB less
+    make MJPEG=1 MP2=1      # aviplay, mp4play: Motion-JPEG and MPEG layer I/II sound
+    make AC3=0              # aviplay, mp4play without AC3 sound (liba52), ~25 KB less
     make DIVX3=0            # aviplay without DivX 3 video, ~20 KB less
     make WMA=0              # aviplay without WMA sound, ~20 KB less
-    make AAC=0              # aviplay without AAC sound, ~24 KB less
-    make H264=0             # no mp4play, and no H.264 in tinyvid
+    make AVI_H264=1         # aviplay with H.264 AVI files too, ~330 KB more
+    make AAC=0              # mp4play without AAC sound, ~24 KB less
+    make H264=0             # mp4play without H.264 (MPEG-4 ASP and MJPEG only), ~330 KB less
     make XSHM=1             # MIT-SHM pictures (needs libXext), see below
     make SMALL_FONTS=1      # on-screen text from the small font only (~16 KB less)
     make AUDIO="oss"        # choose sound backends: pulse oss tinyalsa
     make DEBUG=1
     make sizes              # what each library/object adds to each player
     make release            # binary release archive of this build (RELEASING.md)
-    make install PREFIX=/usr/local      # aviplay, mpegplay, mp4play, tinyvid.sh
+    make install PREFIX=/usr/local      # aviplay, mp4play, mpegplay, tinyvid.sh
 
     make multi              # tinyvid: all players in one program
     make install-multi PREFIX=/usr/local
@@ -98,10 +99,11 @@ their `configure` scripts are not used (small `config.h` files in
 tree builds for 32- and 64-bit. Unused code (the Xvid encoder, unused audio
 paths) is dropped by `--gc-sections`.
 
-Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 412 KB, mpegplay
-208 KB, mp4play 736 KB, tinyvid 812 KB (with H.264; about 16 KB less each with
-`SMALL_FONTS=1`). The H.264 decoder adds about 330 KB: mp4play is aviplay
-with it, so aviplay stays small where MP4 films are not needed. `make sizes`
+Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 384 KB, mp4play
+688 KB, mpegplay 208 KB, tinyvid 812 KB (about 16 KB less each with
+`SMALL_FONTS=1`). Of mp4play, the H.264 decoder is about 330 KB. The options
+say what each player has; tinyvid has all that any of them has, with each
+decoder once. `make sizes`
 (or `make MAP=file.map` and `awk -f tools/mapsize.awk file.map`) shows where
 the bytes of your own build come from.
 
@@ -191,26 +193,20 @@ progressive almost always.
 | | |
 |---|---|
 | files | AVI, and OpenDML (AVI 2.0) of any size: films over 1 GB, captures |
-| | QuickTime `.mov` and MP4; not with `make MOV=0` |
 | video | MPEG-4 ASP: Xvid, DivX 4/5, FMP4 (B-frames, packed bitstreams, quarter-pel and GMC too) |
 | | DivX 3 / MS-MPEG4 v3 (`DIV3`, `MP43`, `DIV4`, `DIV5`, `DIV6`, `AP41`, ...); not with `make DIVX3=0` |
 | | Motion-JPEG with `make MJPEG=1`, interlaced too (a JPEG a field: capture cards, `mjpa`), and without Huffman tables in the frames ("AVI1") |
 | sound | MP3 (CBR and VBR), AC3 (mixed down to stereo; not with `make AC3=0`) |
 | | WMA v1 and v2 (Windows Media Audio, `0x160`, `0x161`: DivX 3 films); not with `make WMA=0` |
 | | uncompressed PCM 8/16 bit, u-law, A-law, IMA ADPCM, Microsoft ADPCM |
-| | QuickTime: PCM (`twos`, `sowt`, `raw `, `lpcm`), Apple IMA4 (`ima4`) |
-| | QuickTime and MP4: AAC-LC, mono to 7.1 (mixed down to stereo; HE-AAC plays its core without SBR); not with `make AAC=0` |
 | | MPEG-1/2 Layer I/II with `make MP2=1` |
+| | H.264 AVI files (`H264`, `X264`, `AVC1`, ...) with `make AVI_H264=1` (as mp4play's) |
 
 Not supported: MS-MPEG4 v1 and v2 (`MP41`, `MP42`), refused with a message;
-DTS sound. Other video
-codecs known by name (Cinepak, DV, Indeo, WMV, ...) are refused
-with a message; unknown ones are tried as MPEG-4, as many MPEG-4 encoders
-used names of their own. In QuickTime files: the old QuickTime codecs
-(refused with a message), Vorbis sound (the picture plays without it),
-compressed movie headers. H.264 is mp4play's: aviplay plays the sound of
-such QuickTime and MP4 files with a black picture (and refuses H.264 AVI
-files). AAC coupling channels (very rare) play as silence.
+DTS sound; AAC sound in AVI. Other video codecs known by name (Cinepak, DV,
+Indeo, WMV, ...) are refused with a message; unknown ones are tried as
+MPEG-4, as many MPEG-4 encoders used names of their own. MP4 and QuickTime
+files get a message that mp4play plays them.
 
 Known limits: interlaced (field-predicted) B-frames in MPEG-4 are not
 decoded right (Xvid reads them as frame-predicted; interlaced P-frames
@@ -228,6 +224,22 @@ aspect comes from the MPEG-4 stream (its pixel aspect) or the AVI `vprp`
 header. The first sound stream plays; 5.1 AC3, as on many DVD rips, is
 mixed down to stereo.
 
+## mp4play
+
+| | |
+|---|---|
+| files | MP4 and QuickTime (`.mp4`, `.m4v`, `.mov`, `.qt`); the movie header at the start or the end |
+| video | H.264 (`avc1`) Baseline, Main and High profile, 8-bit 4:2:0: CAVLC and CABAC, B-frames (pyramids too), weighted prediction, 8x8 transform, up to 16 reference frames, interlaced (field pictures and MBAFF), any picture size (cropped); not with `make H264=0` |
+| | MPEG-4 ASP (`mp4v`, DivX, Xvid: cameras, phones, QuickTime-era encoders), as aviplay's |
+| | Motion-JPEG with `make MJPEG=1` (`jpeg`, `mjpa`: cameras), interlaced too |
+| sound | AAC-LC, mono to 7.1 (mixed down to stereo; HE-AAC plays its core without SBR); not with `make AAC=0` |
+| | MP3, AC3 (not with `make AC3=0`), PCM (`twos`, `sowt`, `raw `, `lpcm`), u-law, A-law, Apple IMA4 (`ima4`); MPEG-1/2 Layer I/II with `make MP2=1` |
+
+Not supported: the old QuickTime codecs (Sorenson, Cinepak: refused with a
+message), Vorbis sound (the picture plays without it), compressed movie
+headers, AAC coupling channels (very rare: they play as silence). AVI files
+get a message that aviplay plays them.
+
 A QuickTime file describes its media in its movie header (`moov`, at the
 start or the end of the file): per track, the codec and tables of where
 each sample is, which are key frames and how long they last. The first
@@ -240,22 +252,14 @@ file (old Macs showed a Video CD's tracks as such .mov files) or at a URL
 (Apple's trailers), gets a message naming it: a VCD's `AVSEQ02.DAT` plays
 with mpegplay.
 
-## mp4play
-
-aviplay with an H.264 decoder: everything aviplay plays, and
-
-| | |
-|---|---|
-| files | MP4 and QuickTime (`.mp4`, `.m4v`, `.mov`) with H.264 (`avc1`); AVI with H.264 (`H264`, `X264`, `AVC1`, ...) |
-| video | H.264 Baseline, Main and High profile, 8-bit 4:2:0: CAVLC and CABAC, B-frames (pyramids too), weighted prediction, 8x8 transform, up to 16 reference frames, interlaced (field pictures and MBAFF), any picture size (cropped) |
-| sound | as aviplay; MP4 films have AAC |
-
-The decoder is FFmpeg 0.6.7's (`third_party/ffmpeg-0.6.7-h264`, the files
+The H.264 decoder is FFmpeg 0.6.7's (`third_party/ffmpeg-0.6.7-h264`, the files
 it needs, unmodified), built as plain C without threads. Its pictures are
 FFmpeg's, byte for byte (the tests compare them), turned into RGB with the
 BT.709 colours of HD video (BT.601 for SD that says nothing). H.264 needs
 more CPU than MPEG-4 ASP: a 1280x536 film takes about 10 % of a 2 GHz
-core to decode, 1080p about 2.5 times that. Every picture is decoded,
+core to decode, 1080p about 2.5 times that. Each sample of an MP4 file is
+one picture; they come out of the decoder as many samples late as the
+stream reorders them, which the file's edit list says. Every picture is decoded,
 also when the player is behind (the pictures a B-frame needs come before
 it), so a machine too slow for a film falls behind more than with Xvid:
 `ffmpeg -i in.mp4 -vf scale=1280:-2 -c:a copy out.mp4` makes a smaller
@@ -385,8 +389,8 @@ manager to test EWMH fullscreen.
 
 ## Layout
 
-    aviplay.c     AVI reading and decoding (Xvid, MJPEG, MP3, AC3, PCM,
-                  u-law/A-law, ADPCM), OpenDML indexes
+    aviplay.c     aviplay and mp4play: AVI reading (OpenDML indexes) and
+                  the decoding, timing and jumps both players share
     msmpeg4.c     DivX 3 (MS-MPEG4 v3) video decoder, a port of FFmpeg's,
                   LGPL-2.1+; msmpeg4tab.h: its code tables, made from
                   FFmpeg's by tools/gen_msmpeg4tab.py
@@ -397,8 +401,8 @@ manager to test EWMH fullscreen.
     vlc.h         bit reader and code tables for these decoders
     h264dec.c     H.264 for mp4play: FFmpeg's decoder, pictures to RGB
     libm_compat.c lrintf and llrint for an older uClibc (FFmpeg uses them)
-    quicktime.c   QuickTime / MP4 movie headers into aviplay's chunk
-                  lists (included by aviplay.c)
+    quicktime.c   QuickTime / MP4 movie headers into the chunk lists
+                  aviplay.c plays (mp4play; included by aviplay.c)
     mpegplay.c    MPEG program stream and video stream reading and
                   decoding (libmpeg2, liba52, MPEG audio, LPCM)
     tinyvid.c     main() of tinyvid: all players in one program

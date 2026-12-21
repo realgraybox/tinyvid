@@ -23,35 +23,26 @@
  * tinyvid - all tinyvid players in one program (make multi).
  *
  *   aviplay file.avi ...      (tinyvid run through a link of that name;
- *                             mp4play too, built with H264=1)
+ *                             mpegplay, mp4play the same)
  *   tinyvid aviplay file ...  that player
- *   tinyvid file ...          each file with the player for it, AVI and
- *                             MPEG files mixed in one window
+ *   tinyvid file ...          each file with the player for it, AVI, MP4
+ *                             and MPEG files mixed in one window
  *
  * Each file's first bytes tell which player (its name's extension only if
  * they don't). The options are the same for all: tinyvid -f film.mpg.
  *
- * aviplay.c and mpegplay.c are compiled with TINYVID_MULTI: no main() of
- * their own, and their sources are visible here.
+ * aviplay.c (aviplay and mp4play: both containers here) and mpegplay.c are
+ * compiled with TINYVID_MULTI: no main() of their own, and their sources
+ * are visible here.
  */
 #include <string.h>
 #include "player.h"
 
-extern const struct source aviplay_source, mpegplay_source;
+extern const struct source aviplay_source, mpegplay_source, mp4play_source;
 
-static const struct source *const all[] = { &aviplay_source, &mpegplay_source };
+static const struct source *const all[] = { &aviplay_source, &mpegplay_source,
+                                            &mp4play_source };
 #define NALL ((int)(sizeof(all) / sizeof(all[0])))
-
-/* Names tinyvid answers to: the players, and mp4play (aviplay with its
- * H.264 decoder, which tinyvid's aviplay has) */
-#ifdef WITH_H264
-extern const struct source mp4play_source;
-static const struct source *const names[] = { &aviplay_source, &mpegplay_source,
-                                              &mp4play_source };
-#else
-#define names all
-#endif
-#define NNAMES ((int)(sizeof(names) / sizeof(names[0])))
 
 static const char *base_name(const char *path)
 {
@@ -62,9 +53,9 @@ static const char *base_name(const char *path)
 static const struct source *by_name(const char *name)
 {
     int i;
-    for (i = 0; i < NNAMES; i++)
-        if (strcmp(name, names[i]->name) == 0)
-            return names[i];
+    for (i = 0; i < NALL; i++)
+        if (strcmp(name, all[i]->name) == 0)
+            return all[i];
     return NULL;
 }
 
