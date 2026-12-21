@@ -32,6 +32,7 @@
 #                             less; ~200 KB where H.264 is in too): MS-MPEG4 v3
 #                             and MPEG-4 ASP files only
 #   make AVI_VC1=1            aviplay: WMV 7/8/9 and VC-1 AVI files too
+#   make AVI_AAC=1            aviplay: AAC sound in AVI files too
 #   make MP2=1                aviplay, mp4play: also MPEG-1/2 Layer I/II sound
 #                             (mpegplay always has it)
 #   make AC3=0                aviplay, mp4play: no AC3 sound (liba52, ~25 KB
@@ -76,6 +77,7 @@ H264    ?= 1
 AVI_H264 ?= 0
 VC1     ?= 1
 AVI_VC1 ?= 0
+AVI_AAC ?= 0
 XSHM    ?= 0
 SMALL_FONTS ?= 0
 DEBUG   ?= 0
@@ -165,6 +167,10 @@ endif
 ifeq ($(AVI_VC1),1)
     AVI_DEFS += -DWITH_VC1
 endif
+ifeq ($(AVI_AAC),1)
+    AVI_DEFS += -DWITH_AAC
+    AVI_CODECS += $(O)/aacdec.o
+endif
 ifeq ($(VC1),1)
     WMV_DEFS += -DWITH_VC1
 endif
@@ -205,7 +211,7 @@ LDLIBS += $(X11_EXT) $(X11_LIBS) -lm
 
 # The options of this build, kept in $(O)/config: when they change, every
 # object is rebuilt (make STATIC=1 after make, or make release MJPEG=1 ...).
-CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(DIVX3)|$(WMA)|$(WMAPRO)|$(MP2)|$(AC3)|$(AAC)|$(H264)|$(AVI_H264)|$(VC1)|$(AVI_VC1)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
+CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(DIVX3)|$(WMA)|$(WMAPRO)|$(MP2)|$(AC3)|$(AAC)|$(H264)|$(AVI_H264)|$(VC1)|$(AVI_VC1)|$(AVI_AAC)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
 CONFIG_STAMP = $(O)/config
 $(shell mkdir -p $(O); echo '$(subst ','',$(CONFIG))' > $(O)/config.new; \
         if cmp -s $(O)/config.new $(O)/config; then rm -f $(O)/config.new; \

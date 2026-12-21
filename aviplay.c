@@ -801,8 +801,8 @@ static int avi_open(const char *path)
         return -1;
     }
     riff_end = 8 + (foff_t)rd32(h + 4);
-    if (riff_end > avi.file_size)
-        riff_end = avi.file_size;
+    if (riff_end > avi.file_size || riff_end < 12 + 8)
+        riff_end = avi.file_size;   /* (0: a recording never finished) */
     seek_to(f, 12);                 /* the chunks: after 'RIFF' size 'AVI ' */
 
     for (;;) {
@@ -944,8 +944,13 @@ static int avi_setup(const char *path)
             avi.a_spb = 64;
         }
 #ifdef WITH_AAC
-        else if (avi.a_tag == TAG_AAC && avi.a_cfg_len)
+        else if (avi.a_tag == TAG_AAC && (avi.a_cfg_len || avi.a_extra_len)) {
+            if (!avi.a_cfg_len) {       /* AVI: the config after the WAVEFORMATEX */
+                memcpy(avi.a_cfg, avi.a_extra, (size_t)avi.a_extra_len);
+                avi.a_cfg_len = avi.a_extra_len;
+            }
             avi.acodec = AC_AAC;        /* access units, one a chunk */
+        }
 #endif
 #ifdef WITH_WMA
         else if ((avi.a_tag == 0x0160 || avi.a_tag == 0x0161) && (ch == 1 || ch == 2) &&
@@ -979,7 +984,7 @@ static int avi_setup(const char *path)
     if (avi.a.n && !avi.a_start) {
         int k;
         int64_t bytes = 0;
-        int vbr = (avi.acodec == AC_MPA || avi.acodec == AC_AC3) &&
+        int vbr = (avi.acodec == AC_MPA || avi.acodec == AC_AC3 || avi.acodec == AC_AAC) &&
                   avi.a_samplesize == 0 && avi.a_scale && avi.a_rate;
         avi.a_start = xrealloc(NULL, (size_t)avi.a.n * sizeof(int64_t));
         for (k = 0; k < avi.a.n; k++) {

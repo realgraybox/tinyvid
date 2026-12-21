@@ -73,6 +73,7 @@ libxvid and libmp3lame, `-c:v libxvid -c:a libmp3lame` works as well.
     make AVI_H264=1         # aviplay with H.264 AVI files too, ~200 KB more
     make VC1=0              # wmvplay without WMV 7/8/9 and VC-1, ~230 KB less
     make AVI_VC1=1          # aviplay with WMV and MS-MPEG4 v1/v2 AVI files too
+    make AVI_AAC=1          # aviplay with AAC sound in AVI files (as mp4play's)
     make AAC=0              # mp4play without AAC sound, ~24 KB less
     make H264=0             # mp4play without H.264 (MPEG-4 ASP and MJPEG only), ~200 KB less
     make XSHM=1             # MIT-SHM pictures (needs libXext), see below
@@ -212,8 +213,9 @@ progressive almost always.
 | | MPEG-1/2 Layer I/II with `make MP2=1` |
 | | H.264 AVI files (`H264`, `X264`, `AVC1`, ...) with `make AVI_H264=1` (as mp4play's) |
 | | WMV 7/8/9, VC-1 and MS-MPEG4 v1/v2 AVI files with `make AVI_VC1=1` (as wmvplay's; DivX 3 then through FFmpeg too) |
+| | AAC sound in AVI files (`0xFF`) with `make AVI_AAC=1` (as mp4play's) |
 
-Not supported: DTS sound; AAC sound in AVI. Other video codecs known by
+Not supported: DTS sound. Other video codecs known by
 name (Cinepak, DV, Indeo, ...) are refused with a message; unknown ones are tried as
 MPEG-4, as many MPEG-4 encoders used names of their own. MP4 and QuickTime
 files get a message that mp4play plays them.

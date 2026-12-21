@@ -749,8 +749,8 @@ EOF2
 done
 rm -f tests/dump.raw tests/ref.raw wmvplay-sim
 
-echo "== aviplay AVI_H264=1 AVI_VC1=1 (FFmpeg's library as tinyvid has it): WMV and MS-MPEG4 AVI files"
-make -s AVI_H264=1 AVI_VC1=1 aviplay-sim
+echo "== aviplay AVI_H264=1 AVI_VC1=1 AVI_AAC=1 (as tinyvid has them): WMV and MS-MPEG4 AVI files, AAC"
+make -s AVI_H264=1 AVI_VC1=1 AVI_AAC=1 aviplay-sim
 for c in wmv2 msmpeg4v2:mp42 msmpeg4:div3; do
     e=${c%%:*}; f=${c##*:}
     [ -f $W/$f.avi ] || ffmpeg -v error -y $WV $WS -t 4 -g 50 -c:v $e -q:v 4 \
@@ -759,6 +759,30 @@ for c in wmv2 msmpeg4v2:mp42 msmpeg4:div3; do
     timeout 6 ./aviplay-sim $W/$f.avi 2>tests/trace.txt || true
     python3 tests/ffvcheck.py tests/trace.txt $W/$f.avi
 done
+# AAC in AVI (format 0x00FF, its AudioSpecificConfig after the WAVEFORMATEX)
+# (no noise substitution: its random noise cannot be the same after a jump)
+[ -f $W/aac.avi ] || ffmpeg -v error -y $WV $WS -t 4 -c:v msmpeg4 -q:v 4 -c:a aac -b:a 128k -ac 2 -aac_pns 0 $W/aac.avi
+for o in "" "-s 2.5"; do
+    timeout 6 env SIM_DUMP=tests/dump.raw ./aviplay-sim $o $W/aac.avi 2>tests/trace.txt || true
+    [ -z "$o" ] && grep -v TRACE tests/trace.txt | grep -v SIM
+    ffmpeg -v error -y -i $W/aac.avi -vn -f s16le -ac 2 tests/ref.raw 2>/dev/null
+    python3 - tests/dump.raw tests/ref.raw "$o" tests/trace.txt <<'EOF2'
+import sys, array, math, re
+a = array.array('h', open(sys.argv[1], 'rb').read()); b = array.array('h', open(sys.argv[2], 'rb').read())
+m = re.search(r'TRACE seek [\d.]+ -> ([\d.]+)', open(sys.argv[4]).read())
+start = 2 * round(float(m.group(1)) * 44100) if m and sys.argv[3] else 0
+def snr(off, pts):
+    n = min(len(a), len(b) - off) - 4096
+    st = max(2, n // pts * 2); s = e = 0.0
+    for k in range(4096, n, st):
+        y = b[off + k]; s += y * y; e += (a[k] - y) ** 2
+    return 10 * math.log10(s / e) if e else 199
+d = max(range(-4096, 4097, 2), key=lambda d: snr(start + d, 1500) if start + d >= 0 else -999)
+best = (snr(start + d, 40000), d // 2)
+print('aac.avi %s: sound SNR %.0f dB, %+d samples from its time' % (sys.argv[3] or 'from the start', best[0], best[1]))
+EOF2
+done
+rm -f tests/dump.raw tests/ref.raw
 rm -f aviplay-sim; make -s aviplay-sim
 ./aviplay-sim -n $W/wmv2.avi 2>&1 | grep -v TRACE || true
 
@@ -780,9 +804,31 @@ O=tests/clips/odd; mkdir -p $O
 # H.264 in an MPEG program stream (Aladin.mpg)
 [ -f $O/h264ps.mpg ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=352x240:rate=30000/1001 \
     -f lavfi -i sine=sample_rate=44100 -t 4 -c:v libx264 -c:a mp2 -f vob $O/h264ps.mpg
-python3 - $O <<'EOF2'
+# an AVI as an unfinished recording (22khz.avi): RIFF size 0, no lengths, no index
+[ -f $O/pcm.avi ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 \
+    -f lavfi -i sine=frequency=1000:sample_rate=22050:beep_factor=4 -t 6 -c:v mpeg4 -vtag XVID \
+    -c:a pcm_s16le -ac 2 $O/pcm.avi
+python3 - $O tests/clips/asf/mp43.wmv <<'EOF2'
 import struct, sys
 o = sys.argv[1]
+d = bytearray(open(o + '/pcm.avi', 'rb').read())
+d[4:8] = bytes(4)                                   # RIFF size 0
+i = d.find(b'avih'); d[i + 24:i + 28] = bytes(4)    # total frames 0
+i = 0
+while (i := d.find(b'strh', i + 1)) > 0:
+    d[i + 40:i + 44] = bytes(4)                     # stream lengths 0
+d = d.replace(b'indx', b'JUNK')                     # no OpenDML index
+i = d.find(b'movi'); d[i - 4:i] = struct.pack('<I', 0xFFFFF808)   # a size beyond the file
+d = d[:d.find(b'idx1') - 3000]                      # no idx1, the last chunks cut off
+open(o + '/unfinished.avi', 'wb').write(d)
+# an ASF whose packets are spaced wider than its header says (new_fileformat.asf)
+d = open(sys.argv[2], 'rb').read()
+hs = struct.unpack('<Q', d[16:24])[0]
+ps = struct.unpack('<I', d[d.find(bytes.fromhex('a1dcab8c47a9cf118ee400c00c205365')) + 92:][:4])[0]
+n = struct.unpack('<Q', d[hs + 16:hs + 24])[0] - 50
+pk = [d[hs + 50 + k:hs + 50 + k + ps] + bytes(848) for k in range(0, n, ps)]
+out = d[:hs + 16] + struct.pack('<Q', 50 + len(pk) * (ps + 848)) + d[hs + 24:hs + 50] + b''.join(pk)
+open(o + '/wide.wmv', 'wb').write(out)
 d = bytearray(open(o + '/mp3.avi', 'rb').read())
 w = d.find(b'strf', d.find(b'auds')) + 8
 d[w + 2:w + 8] = struct.pack('<HI', 0, 22050)
@@ -826,6 +872,26 @@ timeout 6 ./mp4play-sim $O/pnot.mov 2>tests/trace.txt || true
 grep -v TRACE tests/trace.txt | grep -v SIM
 python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
 ./mpegplay -n $O/h264ps.mpg || true
+for f in pcm unfinished; do
+    timeout 8 env SIM_DUMP=tests/$f.raw ./aviplay-sim $O/$f.avi 2>tests/trace.txt || true
+    grep -v TRACE tests/trace.txt | grep -v SIM
+    python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
+done
+python3 - <<'EOF2'
+import os
+a, b = (open(f, 'rb').read() if os.path.exists(f) else b'' for f in ('tests/pcm.raw', 'tests/unfinished.raw'))
+print('unfinished.avi against pcm.avi, sound: %s (%d of %d samples, the rest cut off)'
+      % ('the same' if b == a[:len(b)] and len(b) > len(a) * 3 // 4 else 'DIFFERENT', len(b) // 4, len(a) // 4))
+EOF2
+rm -f tests/pcm.raw tests/unfinished.raw
+for f in tests/clips/asf/mp43.wmv $O/wide.wmv; do
+    timeout 9 env SIM_DUMP=tests/$(basename $f).raw ./wmvplay-sim $f 2>tests/trace.txt || true
+    grep -v TRACE tests/trace.txt | grep -v SIM
+done
+python3 tests/chunkcheck.py tests/trace.txt tests/clips/asf/mp43.wmv
+cmp -s tests/mp43.wmv.raw tests/wide.wmv.raw && echo "wide.wmv against mp43.wmv, sound: the same" \
+    || echo "wide.wmv against mp43.wmv, sound: DIFFERENT"
+rm -f tests/mp43.wmv.raw tests/wide.wmv.raw
 rm -f wmvplay-sim
 
 echo "== aviplay, mp4play, wmvplay: each says which player plays the others' files"
