@@ -16,9 +16,9 @@ static binaries as well as with a current glibc.
     mp4play     MP4 and QuickTime (.mp4, .m4v, .mov): H.264, MPEG-4 ASP,
                 Motion-JPEG; AAC, MP3, AC3, PCM, u-law/A-law, Apple IMA4
                 sound
-    wmvplay     ASF / Windows Media (.wmv, .asf): DivX 3 / MS-MPEG4 v3,
-                MPEG-4 ASP; WMA v1/v2, MP3, PCM sound (WMV3 and WMA Pro
-                not yet)
+    wmvplay     ASF / Windows Media (.wmv, .asf): WMV 7, 8 and 9 (WMV1,
+                WMV2, WMV3), VC-1, MS-MPEG4 v1-3, MPEG-4 ASP; WMA v1/v2,
+                MP3, PCM sound (WMA Pro not yet)
     mpegplay    MPEG program streams: .mpg, .vob, VCD .dat with MPEG-1 or
                 MPEG-2 video; MPEG audio, AC3 and LPCM sound; MPEG-1/2
                 video streams (.m1v, .m2v)
@@ -37,7 +37,7 @@ files in a row.
 |---|---|---|---|
 | aviplay | AVI (OpenDML too) with MPEG-4 ASP, DivX 3 or MJPEG video | xvidcore, msmpeg4.c, minimp3, liba52, wmadec.c, stb_image | done |
 | mp4play | MP4 and QuickTime with H.264, MPEG-4 ASP or MJPEG video | FFmpeg 0.6.7's H.264 decoder, xvidcore, aacdec.c, minimp3, liba52, stb_image | done |
-| wmvplay | ASF (.wmv, .asf) with MS-MPEG4 v3 or MPEG-4 ASP video | msmpeg4.c, xvidcore, wmadec.c, minimp3 | MS-MPEG4/WMA done; WMV3 (VC-1) and WMA Pro next |
+| wmvplay | ASF (.wmv, .asf) with WMV 7/8/9, VC-1, MS-MPEG4 or MPEG-4 ASP video | FFmpeg 0.6.7's WMV 7/8 and MS-MPEG4 decoders, FFmpeg 0.7.17's VC-1 decoder, xvidcore, wmadec.c, minimp3 | WMV done; WMA Pro next |
 | mpegplay | MPEG-1/2 program streams (.mpg, .vob, .dat), video streams (.m1v, .m2v) | libmpeg2, liba52, minimp3 | done |
 
 Together they cover most video files short of the newest: AVI films of
@@ -48,8 +48,8 @@ deinterlacing, `tinyvid.sh`, the single `tinyvid` program.
 
 Being considered: MPEG-TS (`.ts`, `.m2t`) with MPEG-2 video.
 
-Not planned: Matroska (.mkv), HEVC/H.265, HE-AAC's SBR part, WMV and ASF files (.wmv, .asf),
-Flash video (.flv), Ogg Theora (.ogv), MS-MPEG4 v1/v2 (`MP41`, `MP42`), the old
+Not planned: Matroska (.mkv), HEVC/H.265, HE-AAC's SBR part,
+Flash video (.flv), Ogg Theora (.ogv), the old
 QuickTime codecs (Sorenson, Cinepak). ffmpeg converts such files to files
 these players play (tinyvid.sh prints the command when they can't play a
 file), e.g.
@@ -70,6 +70,8 @@ libxvid and libmp3lame, `-c:v libxvid -c:a libmp3lame` works as well.
     make DIVX3=0            # aviplay without DivX 3 video, ~20 KB less
     make WMA=0              # aviplay without WMA sound, ~20 KB less
     make AVI_H264=1         # aviplay with H.264 AVI files too, ~200 KB more
+    make VC1=0              # wmvplay without WMV 7/8/9 and VC-1, ~230 KB less
+    make AVI_VC1=1          # aviplay with WMV and MS-MPEG4 v1/v2 AVI files too
     make AAC=0              # mp4play without AAC sound, ~24 KB less
     make H264=0             # mp4play without H.264 (MPEG-4 ASP and MJPEG only), ~200 KB less
     make XSHM=1             # MIT-SHM pictures (needs libXext), see below
@@ -104,8 +106,10 @@ tree builds for 32- and 64-bit. Unused code (the Xvid encoder, unused audio
 paths) is dropped by `--gc-sections`.
 
 Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 384 KB, mp4play
-564 KB, wmvplay 384 KB, mpegplay 208 KB, tinyvid 693 KB (about 16 KB less each with
-`SMALL_FONTS=1`). Of mp4play, the H.264 decoder is about 200 KB. The options
+564 KB, wmvplay 628 KB, mpegplay 208 KB, tinyvid 884 KB (about 16 KB less each with
+`SMALL_FONTS=1`). Of mp4play, the H.264 decoder is about 200 KB; of wmvplay,
+the WMV decoders about 250 KB (about 190 KB more in tinyvid, which shares
+FFmpeg's common parts with H.264). The options
 say what each player has; tinyvid has all that any of them has, with each
 decoder once. `make sizes`
 (or `make MAP=file.map` and `awk -f tools/mapsize.awk file.map`) shows where
@@ -206,10 +210,10 @@ progressive almost always.
 | | uncompressed PCM 8/16 bit, u-law, A-law, IMA ADPCM, Microsoft ADPCM |
 | | MPEG-1/2 Layer I/II with `make MP2=1` |
 | | H.264 AVI files (`H264`, `X264`, `AVC1`, ...) with `make AVI_H264=1` (as mp4play's) |
+| | WMV 7/8/9, VC-1 and MS-MPEG4 v1/v2 AVI files with `make AVI_VC1=1` (as wmvplay's; DivX 3 then through FFmpeg too) |
 
-Not supported: MS-MPEG4 v1 and v2 (`MP41`, `MP42`), refused with a message;
-DTS sound; AAC sound in AVI. Other video codecs known by name (Cinepak, DV,
-Indeo, WMV, ...) are refused with a message; unknown ones are tried as
+Not supported: DTS sound; AAC sound in AVI. Other video codecs known by
+name (Cinepak, DV, Indeo, ...) are refused with a message; unknown ones are tried as
 MPEG-4, as many MPEG-4 encoders used names of their own. MP4 and QuickTime
 files get a message that mp4play plays them.
 
@@ -257,7 +261,7 @@ file (old Macs showed a Video CD's tracks as such .mov files) or at a URL
 (Apple's trailers), gets a message naming it: a VCD's `AVSEQ02.DAT` plays
 with mpegplay.
 
-The H.264 decoder is FFmpeg 0.6.7's (`third_party/ffmpeg-0.6.7-h264`, the files
+The H.264 decoder is FFmpeg 0.6.7's (`third_party/ffmpeg`, the files
 it needs), built as plain C without threads, and with `TINYVID_H264`: a few
 small changes, marked "tinyvid", so that only what H.264 uses is linked in
 (not FFmpeg's other codecs' motion compensation, IDCTs and options: about a
@@ -286,13 +290,28 @@ ASF files (.wmv, .asf) as Windows Media Player and its encoders wrote them.
 
 | | |
 |---|---|
-| Video | DivX 3 / MS-MPEG4 v3 (`MP43`, `DIV3`), MPEG-4 ASP (`MP4S`, `M4S2`, `XVID`, `DX50`) |
+| Video | WMV 9 (`WMV3`, simple and main profile, B-frames too), VC-1 advanced profile (`WVC1`, `WMVA`, progressive) |
+| | WMV 7 and 8 (`WMV1`, `WMV2`), MS-MPEG4 v1, v2, v3 (`MP41`, `MP42`, `MP43`, `DIV3`) |
+| | MPEG-4 ASP (`MP4S`, `M4S2`, `XVID`, `DX50`) |
 | Sound | WMA v1/v2 (`0x160`, `0x161`), MP3, PCM, u-law/A-law, IMA/MS ADPCM |
-| Not yet | WMV3 / VC-1 (most WMV 9 files), WMV1/WMV2, WMA Pro and Lossless, DRM-protected files |
+| Not yet | WMA Pro and Lossless; interlaced VC-1; DRM-protected files |
+
+The WMV decoders are FFmpeg's (`third_party/ffmpeg`, the files they
+need), built as the H.264 one is: WMV 7/8 and MS-MPEG4 from FFmpeg 0.6.7,
+and WMV 9 / VC-1 from FFmpeg 0.7.17, which decodes it more accurately
+(adapted to 0.6.7's library in a few places, marked "tinyvid"). Their
+pictures are those FFmpeg 0.6.7 and 0.7.17 give, byte for byte (the tests
+compare them); today's FFmpeg decodes WMV 7/8, MS-MPEG4 and most WMV 9
+files the same, and some WMV 9 files within a few levels (52 dB). WMV 9
+needs about as much CPU as H.264. With `make VC1=0` wmvplay has
+tinyvid's own DivX 3 decoder and Xvid only (MS-MPEG4 v3 and MPEG-4 ASP
+files), about 230 KB less.
 
 Each frame is shown at its own time in the file, so files with dropped
 frames (as WMV encoders write them when the picture stands still) keep
-picture and sound together. wmvplay reads the whole file once when it opens
+picture and sound together; with B-frames, a picture is shown as much
+after its frame's time as the stream reorders, as Windows Media Player
+does. wmvplay reads the whole file once when it opens
 it (ASF files have no index it can trust): about 4 s for a 7 GB file from a
 warm disk cache, 7 s cold. A file wmvplay can't play is named on the
 console with what it holds.
@@ -411,7 +430,9 @@ picture it showed when, so each one is checked to be the frame of its
 time, through jumps, frame steps and a machine too slow for the film.
 For ASF files, each frame wmvplay reads is checked against ffmpeg's packet
 (`tests/chunkcheck.py`) and each picture's time against the file's
-(`tests/ptscheck.py`), dropped frames and jumps included.
+(`tests/ptscheck.py`), dropped frames and jumps included; the WMV and
+MS-MPEG4 decoders' pictures against ffmpeg's, with their times
+(`tests/ffvcheck.py`).
 `BIG=1 sh tests/run.sh`
 also makes a 2.7 GB OpenDML file and
 plays it from its later parts. `tests/fakewm.c` is just enough of a window
@@ -429,7 +450,8 @@ manager to test EWMH fullscreen.
     aacdec.c      AAC-LC sound decoder, after FFmpeg's, LGPL-2.1+;
                   aactab.h: its tables, made by tools/gen_aactab.py
     vlc.h         bit reader and code tables for these decoders
-    h264dec.c     H.264 for mp4play: FFmpeg's decoder, pictures to RGB
+    ffvdec.c      the decoders taken from FFmpeg (H.264 for mp4play, WMV
+                  and MS-MPEG4 for wmvplay), pictures to RGB
     libm_compat.c lrintf and llrint for an older uClibc (FFmpeg uses them)
     quicktime.c   QuickTime / MP4 movie headers into the chunk lists
                   aviplay.c plays (mp4play; included by aviplay.c)
@@ -449,10 +471,12 @@ manager to test EWMH fullscreen.
                   quarter-pel interlaced P-frames
                   libmpeg2-0.5.1/, a52dec-0.8.0/: libmpeg2 and liba52, as
                   bundled in realgraybox/minidvdplayer, unmodified, GPL-2.0+
-                  ffmpeg-0.6.7-h264/: the files of FFmpeg 0.6.7 its H.264
-                  decoder needs (libavcodec, libavutil), LGPL-2.1+;
-                  changes marked "tinyvid" (see NOTICE): only H.264's
-                  parts linked in, casts for newer compilers
+                  ffmpeg/: the files of FFmpeg 0.6.7 its H.264, WMV 7/8
+                  and MS-MPEG4 decoders need, and FFmpeg 0.7.17's VC-1
+                  decoder (libavcodec, libavutil), LGPL-2.1+; changes
+                  marked "tinyvid" (see NOTICE): only the parts used
+                  linked in, 0.7's VC-1 on 0.6's library, casts for
+                  newer compilers
                   config/: the config.h files they are built with
                   minimp3.h from lieff/minimp3, CC0 (public domain)
                   stb_image.h v2.08 from nothings/stb, public domain
@@ -474,8 +498,8 @@ The code written for tinyvid (aviplay.c, mpegplay.c, tinyvid.c, tinyvid.sh,
 video/, tests/, tools/) is under the zlib license, stated at the top of each file and in
 LICENSE. audio/ and xbmfont are zlib too (audio's TinyALSA part
 BSD-3-Clause), minimp3 and stb_image public domain. msmpeg4.c, wmadec.c,
-aacdec.c, their headers and tables, ported from FFmpeg, h264dec.c and
-FFmpeg's own files in third_party/ffmpeg-0.6.7-h264 are under the GNU LGPL
+aacdec.c, their headers and tables, ported from FFmpeg, ffvdec.c and
+FFmpeg's own files in third_party/ffmpeg are under the GNU LGPL
 version 2.1 or later (vlc.h is zlib). Xvid, libmpeg2 and liba52 are under the GNU GPL version 2 or later,
 so the player binaries (built with them) are distributed under the GPL: a
 binary release comes with the GPL text and the source it was built from

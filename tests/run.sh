@@ -276,11 +276,11 @@ for f in $A/*.aac; do
 done
 rm -f tests/dump.raw tests/ref.raw
 
-echo "== H.264 decoder (h264dec.c, FFmpeg 0.6.7's) alone: pictures as ffmpeg's"
+echo "== H.264 decoder (ffvdec.c, FFmpeg 0.6.7's) alone: pictures as ffmpeg's"
 # H.264 decoding is exact: every picture must be ffmpeg's, byte for byte
 make -s mp4play-sim
-cc -I./third_party/config/ffmpeg -I./third_party/ffmpeg-0.6.7-h264 -I./video -o tests/h264dump \
-    tests/h264dump.c h264dec.c build/libh264.a -lm
+cc -I./third_party/config/ffmpeg -I./third_party/ffmpeg -I./video -o tests/h264dump \
+    tests/h264dump.c ffvdec.c build/libff-h.a -lm
 H=tests/clips/h264; mkdir -p $H
 h264() {  # h264 <name> <size> <x264 options...>: encode, decode both ways, compare
     n=$1 s=$2; shift 2
@@ -695,6 +695,36 @@ for o in "-s 3.3" "-s 7.9"; do
     python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
 done
 rm -f tests/dump.raw tests/ref.raw wmvplay-sim
+
+echo "== WMV 7/8, MS-MPEG4 v2/v3 through FFmpeg (VC1=1): each picture ffmpeg's, at its own time"
+make -s wmvplay-sim
+W=tests/clips/asf
+WV="-f lavfi -i testsrc2=size=352x288:rate=25"; WS="-f lavfi -i sine=frequency=1000:sample_rate=44100:beep_factor=4"
+for c in wmv1 wmv2 msmpeg4v2:mp42 msmpeg4:mp43; do
+    e=${c%%:*}; f=${c##*:}
+    [ -f $W/$f.wmv ] || ffmpeg -v error -y $WV $WS -t 8 -g 50 -c:v $e -q:v 4 -c:a wmav2 $W/$f.wmv
+done
+for f in wmv1 wmv2 mp42 mp43; do
+    for o in "" "-s 4.3"; do
+        printf '%s.wmv %s: ' $f "$o"
+        timeout 7 ./wmvplay-sim $o $W/$f.wmv 2>tests/trace.txt || true
+        python3 tests/ffvcheck.py tests/trace.txt $W/$f.wmv
+    done
+done
+python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
+rm -f wmvplay-sim
+echo "== aviplay AVI_H264=1 AVI_VC1=1 (FFmpeg's library as tinyvid has it): WMV and MS-MPEG4 AVI files"
+make -s AVI_H264=1 AVI_VC1=1 aviplay-sim
+for c in wmv2 msmpeg4v2:mp42 msmpeg4:div3; do
+    e=${c%%:*}; f=${c##*:}
+    [ -f $W/$f.avi ] || ffmpeg -v error -y $WV $WS -t 4 -g 50 -c:v $e -q:v 4 \
+        $([ $f = div3 ] && echo -vtag DIV3) -c:a libmp3lame $W/$f.avi
+    printf '%s.avi: ' $f
+    timeout 6 ./aviplay-sim $W/$f.avi 2>tests/trace.txt || true
+    python3 tests/ffvcheck.py tests/trace.txt $W/$f.avi
+done
+rm -f aviplay-sim; make -s aviplay-sim
+./aviplay-sim -n $W/wmv2.avi 2>&1 | grep -v TRACE || true
 
 echo "== odd files, as in samples.ffmpeg.org: each plays as its well-formed twin"
 make -s aviplay-sim mp4play-sim wmvplay-sim mpegplay

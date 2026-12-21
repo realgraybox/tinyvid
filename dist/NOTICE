@@ -38,8 +38,8 @@ Xvid 1.3.7 (MPEG-4 ASP video decoder; aviplay, mp4play, wmvplay)
     with B-VOPs stays so when repeated VOL headers say low_delay;
     XVID_DEC_DROP (declared, never done) leaves B-VOPs undecoded.
 
-msmpeg4.c (DivX 3 / MS-MPEG4 v3 video decoder; aviplay and wmvplay,
-unless built with DIVX3=0)
+msmpeg4.c (DivX 3 / MS-MPEG4 v3 video decoder; aviplay, and wmvplay built
+with VC1=0, unless built with DIVX3=0)
     A port of FFmpeg 0.5's MS-MPEG4 decoder and its code tables:
     Copyright (c) 2000-2001 Fabrice Bellard, (c) 2002-2004 Michael
     Niedermayer; the port (C) 2026 M. Glargaard. GNU Lesser General Public
@@ -58,19 +58,37 @@ aacdec.c (AAC-LC sound decoder; mp4play and tinyvid, unless built with AAC=0)
     (C) 2026 M. Glargaard. GNU Lesser General Public License 2.1 or later
     (licenses/LGPL-2.1.txt).
 
-FFmpeg 0.6.7 (H.264 video decoder: libavcodec and libavutil, the files it
-needs; mp4play and tinyvid, unless built with H264=0, and aviplay built
-with AVI_H264=1)
+FFmpeg 0.6.7 (H.264, WMV 7/8 and MS-MPEG4 v1-3 video decoders:
+libavcodec and libavutil, the files they need; H.264 in mp4play and tinyvid
+unless built with H264=0, and in aviplay built with AVI_H264=1; WMV and
+MS-MPEG4 in wmvplay and tinyvid unless built with VC1=0, and in aviplay
+built with AVI_VC1=1)
     Copyright (c) 2000-2010 the FFmpeg developers (see CREDITS in
-    third_party/ffmpeg-0.6.7-h264). GNU Lesser General Public License 2.1
+    third_party/ffmpeg). GNU Lesser General Public License 2.1
     or later (licenses/LGPL-2.1.txt).
     Changed by tinyvid (2026, marked "tinyvid" in libavcodec/dsputil.c,
-    error_resilience.c, mpegvideo.c, options.c, h264.c and h264_direct.c):
-    built with TINYVID_H264, dsputil_init sets only the functions H.264
-    uses, error concealment and the codec options are H.264's only, and
+    dsputil.h, error_resilience.c, mpegvideo.c, options.c, h264.c and
+    h264_direct.c, and config.h): built with TINYVID_H264 (and
+    TINYVID_VC1 for the WMV decoders, TINYVID_NO_H264 without H.264),
+    dsputil_init sets only the functions those decoders use (with the
+    H.263 loop filter for WMV2, which FFmpeg sets only with its H.263
+    codec), error concealment and the codec options are theirs only, and
     the debug drawing is left out, so the rest is not linked in; casts
-    where newer compilers refuse a pointer type. h264dec.c, which uses it, (C) 2026
-    M. Glargaard, the same license.
+    where newer compilers refuse a pointer type; tinyvid_h264_size() gives
+    H.264's picture size with all of the cropping.
+
+FFmpeg 0.7.17 (VC-1 / WMV 9 video decoder: libavcodec/vc1dec.c, vc1.c,
+vc1.h, vc1dsp.c, vc1dsp.h, vc1data.c, vc1data.h, vc1acdata.h; with the
+WMV decoders above)
+    Copyright (c) 2006-2007 Konstantin Shishkov; partly based on vc9.c
+    (c) 2005 Anonymous, Alex Beregszaszi, Michael Niedermayer. GNU Lesser
+    General Public License 2.1 or later (licenses/LGPL-2.1.txt).
+    Changed by tinyvid (2026, marked "tinyvid"): built on FFmpeg 0.6.7's
+    libavcodec: its picture type names, ff_emulated_edge_mc(), no profile
+    names, its own 8x8 copy and average for the motion compensation.
+
+ffvdec.c, which uses FFmpeg's decoders, (C) 2026 M. Glargaard, the same
+license.
 
 libmpeg2 0.5.1 (MPEG-1/2 video decoder; mpegplay)
     Copyright (C) 2000-2003 Michel Lespinasse, (C) 1999-2000 Aaron Holtzman

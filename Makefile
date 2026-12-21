@@ -4,7 +4,8 @@
 #             AC3, WMA, PCM, u-law/A-law, IMA/MS ADPCM
 #   mp4play   MP4 and QuickTime (.mp4, .m4v, .mov): H.264, Xvid/DivX, MJPEG;
 #             AAC, MP3, MP2, AC3, PCM, u-law/A-law, IMA4
-#   wmvplay   ASF (.wmv, .asf): MS-MPEG4 v3, MPEG-4 ASP; WMA, MP3, PCM
+#   wmvplay   ASF (.wmv, .asf): WMV 7/8/9, VC-1, MS-MPEG4 v1-3, MPEG-4 ASP;
+#             WMA, MP3, PCM
 #   mpegplay  MPEG-1/2 program streams (.mpg, .vob, VCD .dat) and video
 #             streams (.m1v, .m2v); MP2, AC3, LPCM
 #
@@ -23,8 +24,13 @@
 # What each player decodes (tinyvid: all that any of them has):
 #   make MJPEG=1              aviplay, mp4play: Motion-JPEG (stb_image, ~+30 KB)
 #   make DIVX3=0              aviplay, wmvplay: no DivX 3 / MS-MPEG4 v3 video
+#                             (where VC1=1, FFmpeg's decoder plays it anyway)
 #   make WMA=0                aviplay, wmvplay: no WMA (Windows Media Audio v1/v2) sound
 #   make AVI_H264=1           aviplay: H.264 AVI files too (FFmpeg, ~200 KB)
+#   make VC1=0                wmvplay: no WMV 7/8/9 or VC-1 (FFmpeg, ~230 KB
+#                             less; ~200 KB where H.264 is in too): MS-MPEG4 v3
+#                             and MPEG-4 ASP files only
+#   make AVI_VC1=1            aviplay: WMV 7/8/9 and VC-1 AVI files too
 #   make MP2=1                aviplay, mp4play: also MPEG-1/2 Layer I/II sound
 #                             (mpegplay always has it)
 #   make AC3=0                aviplay, mp4play: no AC3 sound (liba52, ~25 KB
@@ -66,6 +72,8 @@ AC3     ?= 1
 AAC     ?= 1
 H264    ?= 1
 AVI_H264 ?= 0
+VC1     ?= 1
+AVI_VC1 ?= 0
 XSHM    ?= 0
 SMALL_FONTS ?= 0
 DEBUG   ?= 0
@@ -122,16 +130,22 @@ ifneq ($(AC3),1)
 endif
 # aviplay.c is aviplay (AVI files), mp4play (MP4, QuickTime) and wmvplay
 # (ASF), each with its own codecs (_DEFS, _CODECS); tinyvid has all three,
-# and all the codecs
-H264_OBJS  = $(O)/h264dec.o $(O)/libm_compat.o $(FF_LIB)
+# and all the codecs. The FFmpeg decoders each one plays (_FF: h for H.264,
+# w for WMV / VC-1 / MS-MPEG4) choose its FFmpeg library, $(O)/libff-*.a.
 AVI_DEFS   = -DNO_MOV -DNO_ASF
 MP4_DEFS   = -DNO_AVI -DNO_ASF
 WMV_DEFS   = -DNO_AVI -DNO_MOV
+AVI_FF     = $(if $(filter 1,$(AVI_H264)),h)$(if $(filter 1,$(AVI_VC1)),w)
+MP4_FF     = $(if $(filter 1,$(H264)),h)
+WMV_FF     = $(if $(filter 1,$(VC1)),w)
+MULTI_FF   = $(if $(filter h,$(subst w,,$(AVI_FF)$(MP4_FF))),h)$(if $(findstring w,$(AVI_FF)$(WMV_FF)),w)
+FF_USE     = $(if $(1),$(O)/ffvdec.o $(O)/libm_compat.o $(O)/libff-$(1).a)
+# DivX 3: tinyvid's msmpeg4.c, or FFmpeg's where the WMV decoders are in
 ifeq ($(DIVX3),1)
     AVI_DEFS += -DWITH_DIVX3
-    AVI_CODECS += $(O)/msmpeg4.o
+    AVI_CODECS += $(if $(findstring w,$(AVI_FF)),,$(O)/msmpeg4.o)
     WMV_DEFS += -DWITH_DIVX3
-    WMV_CODECS += $(O)/msmpeg4.o
+    WMV_CODECS += $(if $(WMV_FF),,$(O)/msmpeg4.o)
 endif
 ifeq ($(WMA),1)
     AVI_DEFS += -DWITH_WMA
@@ -141,7 +155,12 @@ ifeq ($(WMA),1)
 endif
 ifeq ($(AVI_H264),1)
     AVI_DEFS += -DWITH_H264
-    AVI_CODECS += $(H264_OBJS)
+endif
+ifeq ($(AVI_VC1),1)
+    AVI_DEFS += -DWITH_VC1
+endif
+ifeq ($(VC1),1)
+    WMV_DEFS += -DWITH_VC1
 endif
 ifeq ($(AAC),1)
     MP4_DEFS += -DWITH_AAC
@@ -149,10 +168,14 @@ ifeq ($(AAC),1)
 endif
 ifeq ($(H264),1)
     MP4_DEFS += -DWITH_H264
-    MP4_CODECS += $(H264_OBJS)
 endif
 MULTI_DEFS   = $(sort $(filter -DWITH_%,$(AVI_DEFS) $(MP4_DEFS) $(WMV_DEFS)))
-MULTI_CODECS = $(sort $(AVI_CODECS) $(MP4_CODECS) $(WMV_CODECS))
+# (each player's FFmpeg library left out: tinyvid has its own, MULTI_FF)
+MULTI_CODECS = $(sort $(filter-out $(O)/libff-%.a $(if $(findstring w,$(MULTI_FF)),$(O)/msmpeg4.o), \
+                   $(AVI_CODECS) $(WMV_CODECS) $(MP4_CODECS))) $(call FF_USE,$(MULTI_FF))
+AVI_CODECS  += $(call FF_USE,$(AVI_FF))
+MP4_CODECS  += $(call FF_USE,$(MP4_FF))
+WMV_CODECS  += $(call FF_USE,$(WMV_FF))
 ifeq ($(SMALL_FONTS),1)
     CPPFLAGS += -DSMALL_FONTS
 endif
@@ -176,7 +199,7 @@ LDLIBS += $(X11_EXT) $(X11_LIBS) -lm
 
 # The options of this build, kept in $(O)/config: when they change, every
 # object is rebuilt (make STATIC=1 after make, or make release MJPEG=1 ...).
-CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(DIVX3)|$(WMA)|$(MP2)|$(AC3)|$(AAC)|$(H264)|$(AVI_H264)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
+CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(DIVX3)|$(WMA)|$(MP2)|$(AC3)|$(AAC)|$(H264)|$(AVI_H264)|$(VC1)|$(AVI_VC1)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
 CONFIG_STAMP = $(O)/config
 $(shell mkdir -p $(O); echo '$(subst ','',$(CONFIG))' > $(O)/config.new; \
         if cmp -s $(O)/config.new $(O)/config; then rm -f $(O)/config.new; \
@@ -209,21 +232,29 @@ ifeq ($(AC3),1)
 endif
 AVI_INC    = -I./$(A52_DIR)/include
 
-# FFmpeg 0.6.7's H.264 decoder (mp4play): the files it needs, plain C;
-# config.h from third_party/config/ffmpeg. TINYVID_H264: only what H.264
-# uses is linked in (the changes are marked "tinyvid"). No unwind tables.
-FF_DIR     = third_party/ffmpeg-0.6.7-h264
-FF_AVCODEC = audioconvert avpacket bitstream cabac dsputil error_resilience eval \
-             faanidct golomb h264 h264_cabac h264_cavlc h264_direct h264_loopfilter \
-             h264_ps h264_refs h264_sei h264dsp h264idct h264pred imgconvert jrevdct \
-             mpegvideo opt options simple_idct utils
+# FFmpeg's decoders: H.264 (mp4play) from FFmpeg 0.6.7; WMV 7/8, MS-MPEG4
+# v1-3 (wmvplay) from 0.6.7 and WMV 9 / VC-1 from 0.7.17; the files they
+# need, plain C; config.h from third_party/config/ffmpeg. TINYVID_H264: only
+# what they use is linked in (the changes are marked "tinyvid"). dsputil.c
+# and error_resilience.c are built for each set of decoders (FF_VAR_h, _w,
+# _hw), the rest once. No unwind tables.
+FF_DIR     = third_party/ffmpeg
+FF_AVCODEC = audioconvert avpacket bitstream cabac eval faanidct golomb h264 h264_cabac \
+             h264_cavlc h264_direct h264_loopfilter h264_ps h264_refs h264_sei h264dsp \
+             h264idct h264pred imgconvert jrevdct mpegvideo opt options simple_idct utils \
+             h263 h263dec ituh263dec intrax8 intrax8dsp mpeg4video mpeg4videodec msmpeg4 \
+             msmpeg4data vc1 vc1data vc1dec vc1dsp wmv2 wmv2dec
 FF_AVUTIL  = avstring log mathematics mem pixdesc rational
 FF_OBJS    = $(patsubst %,$(O)/ffmpeg/libavcodec/%.o,$(FF_AVCODEC)) \
              $(patsubst %,$(O)/ffmpeg/libavutil/%.o,$(FF_AVUTIL))
-FF_LIB     = $(O)/libh264.a
-FF_FLAGS   = -std=c99 -DHAVE_AV_CONFIG_H -DTINYVID_H264 -D_ISOC99_SOURCE -D_POSIX_C_SOURCE=200112 \
-             -D_XOPEN_SOURCE=600 -fno-math-errno -fno-asynchronous-unwind-tables \
-             -fno-unwind-tables -I./third_party/config/ffmpeg -I./$(FF_DIR)
+FF_VARIANT = dsputil error_resilience
+FF_VAR_h   =
+FF_VAR_w   = -DTINYVID_NO_H264
+FF_VAR_hw  =
+FF_FLAGS   = -std=c99 -DHAVE_AV_CONFIG_H -DTINYVID_H264 -DTINYVID_VC1 -D_ISOC99_SOURCE \
+             -D_POSIX_C_SOURCE=200112 -D_XOPEN_SOURCE=600 -fno-math-errno \
+             -fno-asynchronous-unwind-tables -fno-unwind-tables \
+             -I./third_party/config/ffmpeg -I./$(FF_DIR)
 
 # ---------------------------------------------------------------- rules
 .PHONY: all multi clean install install-multi uninstall size sizes release dist
@@ -240,38 +271,46 @@ mpegplay: $(O)/mpegplay.o $(PLAYER_OBJS) $(MPEG2_LIB) $(A52_LIB) $(CONFIG_STAMP)
 mp4play: $(O)/mp4play.o $(MP4_CODECS) $(PLAYER_OBJS) $(XVID_LIB) $(AVI_A52) $(CONFIG_STAMP)
 	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $(LINKED) $(LDLIBS)
 
-$(O)/mp4play.o: aviplay.c quicktime.c aacdec.h h264dec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
+$(O)/mp4play.o: aviplay.c quicktime.c aacdec.h ffvdec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(AVI_INC) $(MP4_DEFS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
 # wmvplay: aviplay.c for ASF files
 wmvplay: $(O)/wmvplay.o $(WMV_CODECS) $(PLAYER_OBJS) $(XVID_LIB) $(AVI_A52) $(CONFIG_STAMP)
 	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $(LINKED) $(LDLIBS)
 
-$(O)/wmvplay.o: aviplay.c asf.c msmpeg4.h wmadec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
+$(O)/wmvplay.o: aviplay.c asf.c msmpeg4.h wmadec.h ffvdec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(AVI_INC) $(WMV_DEFS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
 # (FFmpeg's public headers only: not its internal config)
-$(O)/h264dec.o: h264dec.c h264dec.h video/player.h $(CONFIG_STAMP) | $(O)
+$(O)/ffvdec.o: ffvdec.c ffvdec.h video/player.h $(CONFIG_STAMP) | $(O)
 	$(CC) $(BASE) $(CFLAGS) $(WARN) -std=c99 -I./third_party/config/ffmpeg -I./$(FF_DIR) -I./video -c -o $@ $<
 
-# FFmpeg's own code with its own flags (as its configure gave them)
+# FFmpeg's own code with its own flags (as its configure gave them); the
+# variant files once for each set of decoders: H.264 (h), WMV (w), both (hw)
 $(O)/ffmpeg/%.o: $(FF_DIR)/%.c $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(BASE) $(CFLAGS) $(FF_FLAGS) -c -o $@ $<
+
+define FF_VARIANT_RULES
+$(O)/ffmpeg-$(1)/%.o: $(FF_DIR)/libavcodec/%.c $(CONFIG_STAMP)
+	@mkdir -p $$(dir $$@)
+	$$(CC) $$(BASE) $$(CFLAGS) $$(FF_FLAGS) $$(FF_VAR_$(1)) $(if $(findstring w,$(1)),,-UTINYVID_VC1) -c -o $$@ $$<
+
+$(O)/libff-$(1).a: $(FF_OBJS) $(patsubst %,$(O)/ffmpeg-$(1)/%.o,$(FF_VARIANT))
+	rm -f $$@
+	$$(AR) rcs $$@ $$^
+endef
+$(foreach v,h w hw,$(eval $(call FF_VARIANT_RULES,$(v))))
 
 # lrintf and llrint for an older uClibc, which lacks them
 $(O)/libm_compat.o: libm_compat.c $(CONFIG_STAMP) | $(O)
 	$(CC) $(BASE) $(CFLAGS) -fno-builtin -c -o $@ $<
 
-$(FF_LIB): $(FF_OBJS)
-	rm -f $@
-	$(AR) rcs $@ $^
-
 $(O)/video/player.o: video/player.c video/player.h audio/audio.h third_party/xbmfont/xbmfont.h Makefile VERSION $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
-$(O)/aviplay.o: aviplay.c msmpeg4.h wmadec.h h264dec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
+$(O)/aviplay.o: aviplay.c msmpeg4.h wmadec.h ffvdec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(AVI_INC) $(AVI_DEFS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
 $(O)/mpegplay.o: mpegplay.c video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP) | $(O)
@@ -306,7 +345,7 @@ tinyvid: $(O)/tinyvid.o $(O)/multi/aviplay.o $(MULTI_CODECS) $(O)/multi/mpegplay
 $(O)/tinyvid.o: tinyvid.c video/player.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
-$(O)/multi/aviplay.o: aviplay.c quicktime.c asf.c msmpeg4.h wmadec.h aacdec.h h264dec.h video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP)
+$(O)/multi/aviplay.o: aviplay.c quicktime.c asf.c msmpeg4.h wmadec.h aacdec.h ffvdec.h video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(AVI_INC) -DTINYVID_MULTI $(MULTI_DEFS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
@@ -392,7 +431,7 @@ aviplay-sim: aviplay.c video/player.c video/player.h tests/audio_sim.c $(AVI_COD
 	$(CC) $(CPPFLAGS) $(AVI_INC) $(AVI_DEFS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DTINYVID_TRACE -o $@ \
 		aviplay.c video/player.c tests/audio_sim.c $(AVI_CODECS) $(XVID_LIB) $(AVI_A52) $(LDBASE) $(LDFLAGS) $(LDLIBS)
 
-mp4play-sim: aviplay.c quicktime.c h264dec.h video/player.c video/player.h tests/audio_sim.c $(MP4_CODECS) $(XVID_LIB) $(AVI_A52)
+mp4play-sim: aviplay.c quicktime.c ffvdec.h video/player.c video/player.h tests/audio_sim.c $(MP4_CODECS) $(XVID_LIB) $(AVI_A52)
 	$(CC) $(CPPFLAGS) $(AVI_INC) $(MP4_DEFS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DTINYVID_TRACE -o $@ \
 		aviplay.c video/player.c tests/audio_sim.c $(MP4_CODECS) $(XVID_LIB) $(AVI_A52) $(LDBASE) $(LDFLAGS) $(LDLIBS)
 

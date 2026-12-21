@@ -6,8 +6,8 @@ tinyvid binaries
                  MPEG audio, AC3, LPCM sound; MPEG video streams .m1v, .m2v
     mp4play      MP4 and QuickTime (.mp4, .m4v, .mov): H.264, Xvid/DivX,
                  Motion-JPEG; AAC, MP3, AC3, PCM, IMA4 sound
-    wmvplay      ASF / Windows Media (.wmv, .asf): DivX 3 / MS-MPEG4 v3,
-                 Xvid/DivX; WMA v1/v2, MP3, PCM sound
+    wmvplay      ASF / Windows Media (.wmv, .asf): WMV 7/8/9, VC-1,
+                 MS-MPEG4 v1-3, Xvid/DivX; WMA v1/v2, MP3, PCM sound
     tinyvid      all players in one program: picks the player per file
     tinyvid.sh   plays a file with the best player found (mpv, mplayer,
                  ffplay, then tinyvid's; -t: tinyvid's first)

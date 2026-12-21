@@ -1,13 +1,15 @@
-/* h264dump: decode H.264 samples with h264dec.c into raw 4:2:0 pictures,
+/* h264dump: decode H.264 samples with ffvdec.c into raw 4:2:0 pictures,
  * to compare with ffmpeg's decoding (tests/run.sh).
  *   h264dump avcc.bin samples.bin out.yuv
  * samples.bin: each sample after its length (4 bytes, little-endian), as
  * tests/mp4samples.py writes them. */
 #include <stdio.h>
 #include <stdlib.h>
-#include "../h264dec.h"
+#include "../ffvdec.h"
 
-static void put(FILE *o, const h264_pic *p)
+extern char h264_decoder[];         /* FFmpeg's AVCodec */
+
+static void put(FILE *o, const ffv_pic *p)
 {
     int y;
     for (y = 0; y < p->height; y++)
@@ -24,8 +26,8 @@ int main(int argc, char **argv)
     FILE *a, *s, *o;
     unsigned char l[4], *b = NULL;
     int n, cap = 0, k, pics = 0, samples = 0, w = 0, h = 0;
-    h264_dec *d;
-    h264_pic p;
+    ffv_dec *d;
+    ffv_pic p;
 
     if (argc < 4 || !(a = fopen(argv[1], "rb")) || !(s = fopen(argv[2], "rb")) ||
         !(o = fopen(argv[3], "wb"))) {
@@ -33,7 +35,7 @@ int main(int argc, char **argv)
         return 1;
     }
     n = (int)fread(cfg, 1, sizeof(cfg), a);
-    if (!(d = h264_create(cfg, n, 0))) {
+    if (!(d = ffv_create(h264_decoder, 0, 0, 0, cfg, n, 0))) {
         fprintf(stderr, "cannot start the decoder\n");
         return 1;
     }
@@ -44,17 +46,17 @@ int main(int argc, char **argv)
         if (fread(b, 1, (size_t)n, s) != (size_t)n)
             break;
         samples++;
-        if (h264_decode(d, b, n, samples - 1, &p)) {
+        if (ffv_decode(d, b, n, samples - 1, &p)) {
             put(o, &p);
             pics++;
             w = p.width;
             h = p.height;
         }
     }
-    for (k = 0; k < 16 && h264_decode(d, NULL, 0, -1, &p); k++, pics++)
+    for (k = 0; k < 16 && ffv_decode(d, NULL, 0, -1, &p); k++, pics++)
         put(o, &p);                 /* the delayed pictures */
-    printf("%d samples, %d pictures %dx%d, delay %d\n", samples, pics, w, h, h264_delay(d));
-    h264_destroy(d);
+    printf("%d samples, %d pictures %dx%d, delay %d\n", samples, pics, w, h, ffv_delay(d));
+    ffv_destroy(d);
     fclose(o);
     return 0;
 }

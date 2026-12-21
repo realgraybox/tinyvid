@@ -28,7 +28,9 @@
  *
  *   video: MPEG-4 ASP (Xvid, DivX 4/5, FMP4) through xvidcore,
  *          DivX 3 (MS-MPEG4 v3) through msmpeg4.c when built with WITH_DIVX3,
- *          H.264 through h264dec.c (FFmpeg) when built with WITH_H264,
+ *          H.264 through ffvdec.c (FFmpeg) when built with WITH_H264,
+ *          WMV 7/8/9, VC-1 and MS-MPEG4 v1-3 through ffvdec.c (FFmpeg)
+ *          when built with WITH_VC1 (then DivX 3 too),
  *          Motion-JPEG through stb_image when built with WITH_MJPEG
  *   audio: MPEG-1/2 Layer III (minimp3), Layer I/II with WITH_MP2,
  *          AC3 (liba52) unless built with NO_AC3, uncompressed PCM
@@ -57,6 +59,14 @@
 #include "a52.h"
 #endif
 #include "player.h"
+
+/* the video decoders taken from FFmpeg (ffvdec.c) */
+#if defined(WITH_H264) || defined(WITH_VC1)
+#define WITH_FFV
+#endif
+#if defined(WITH_DIVX3) && !defined(WITH_VC1)
+#define WITH_OWN_DIVX3                  /* msmpeg4.c (FFmpeg's with WITH_VC1) */
+#endif
 
 #ifndef TINYVID_MULTI               /* in tinyvid, mpegplay.c has minimp3 */
 #ifndef WITH_MP2
@@ -148,7 +158,7 @@ static foff_t fpos_of(FILE *f)
 
 #define AVIIF_KEYFRAME 0x10
 enum { KEY_NO, KEY_YES, KEY_UNKNOWN };
-enum { VC_NONE, VC_MPEG4, VC_MJPEG, VC_DIVX3, VC_MSMPEG4, VC_H264, VC_OTHER };
+enum { VC_NONE, VC_MPEG4, VC_MJPEG, VC_DIVX3, VC_MSMPEG4, VC_H264, VC_WMV, VC_OTHER };
 enum { AC_NONE, AC_PCM, AC_LAW, AC_MPA, AC_AC3, AC_IMA, AC_MSADPCM, AC_IMA4, AC_WMA, AC_AAC };
 #define TAG_IMA4 0x10000            /* Apple IMA4 (QuickTime; no WAVE tag) */
 #define TAG_AAC  0x00FF             /* AAC: one access unit a chunk (MP4) */
@@ -281,10 +291,12 @@ static int video_codec_of(uint32_t fcc)
         return VC_MJPEG;
     if (fourcc_in(fcc, "H264 X264 AVC1 DAVC VSSH "))
         return VC_H264;
+    if (fourcc_in(fcc, "WMV1 WMV2 WMV3 WVC1 WMVA "))
+        return VC_WMV;              /* WMV 7, 8, 9; VC-1 */
     /* other codecs whose names are known: not tried as MPEG-4 */
     if (fourcc_in(fcc, "CVID DVSD DV25 DV50 DVHD DVSL CDVC IV31 IV32 IV41 IV50 "
                        "MSVC CRAM WHAM MRLE RLE  HFYU FFV1 MPG1 MPG2 PIM1 "
-                       "H263 I263 M263 U263 WMV1 WMV2 WMV3 WVC1 VP30 VP31 VP50 "
+                       "H263 I263 M263 U263 VP30 VP31 VP50 "
                        "VP60 VP61 VP62 VP70 TSCC ZMBV CSCD MSZH ZLIB SVQ1 SVQ3 "
                        "THEO LAGS TM20 ULTI QPEG VCR1 VCR2 AASC FPS1 3IV1 "))
         return VC_OTHER;
@@ -294,7 +306,7 @@ static int video_codec_of(uint32_t fcc)
 static void avi_parse_strl(foff_t end, int sidx)
 {
     FILE *f = avi.f;
-    uint8_t h[8], b[64];
+    uint8_t h[8], b[128];
     int type = 0;
 
     while (fpos_of(f) + 8 <= end && fread(h, 1, 8, f) == 8) {
@@ -339,6 +351,13 @@ static void avi_parse_strl(foff_t end, int sidx)
             avi.height = hgt < 0 ? -hgt : hgt;
             if (comp)
                 avi.fourcc = comp;
+            /* WMV: the stream's header follows the BITMAPINFOHEADER */
+            if (n > 40 && !avi.v_extra && video_codec_of(avi.fourcc) == VC_WMV) {
+                avi.v_extra = xrealloc(NULL, n - 40 + 64);
+                memcpy(avi.v_extra, b + 40, n - 40);
+                memset(avi.v_extra + n - 40, 0, 64);
+                avi.v_extra_len = (int)(n - 40);
+            }
         } else if (id == FCC('v','p','r','p') && type == 1 && n >= 24) {
             uint32_t ar = rd32(b + 20);     /* dwFrameAspectRatio, e.g. 16:9 */
             avi.ar_x = (int)(ar >> 16);
@@ -834,9 +853,12 @@ static int avi_open(const char *path)
 static int avi_setup(const char *path)
 {
     avi.vcodec = video_codec_of(avi.fourcc);
-    if (avi.vcodec == VC_MSMPEG4) {
-        fprintf(stderr, "%s: MS-MPEG4 v1/v2 video (%.4s) is not supported\n",
-                path, (const char *)&avi.fourcc);
+#ifndef WITH_VC1
+    if (avi.vcodec == VC_MSMPEG4 || avi.vcodec == VC_WMV) {
+        fprintf(stderr, avi.asf ? "%s: %s video (%.4s) was not compiled in (make VC1=1)\n"
+                                : "%s: %s video (%.4s) was not compiled in (make AVI_VC1=1)\n",
+                path, avi.vcodec == VC_WMV ? "Windows Media" : "MS-MPEG4 v1/v2",
+                (const char *)&avi.fourcc);
         return -1;
     }
 #ifndef WITH_DIVX3
@@ -844,6 +866,7 @@ static int avi_setup(const char *path)
         fprintf(stderr, "%s: DivX 3 support was not compiled in (make DIVX3=1)\n", path);
         return -1;
     }
+#endif
 #endif
 #ifndef WITH_H264
 #if defined(WITH_AAC) && !defined(NO_MOV)
@@ -983,9 +1006,9 @@ static int avi_setup(const char *path)
 static struct {
     void    *xvid;
     void    *divx3;                 /* ms_dec */
-    void    *h264;                  /* h264_dec */
-    int      par_n, par_d;          /* H.264: the pixel aspect shown */
-    double   pic_pts;               /* H.264: the time of the picture decoded */
+    void    *ffv;                   /* ffv_dec: FFmpeg's decoder */
+    int      par_n, par_d;          /* FFmpeg: the pixel aspect shown */
+    double   pic_pts;               /* FFmpeg: the time of the picture decoded */
     int      late;                  /* this frame won't be shown: no picture */
     uint8_t *buf;                   /* compressed frame (+ padding) */
     int      next;                  /* next chunk to decode */
@@ -1224,7 +1247,7 @@ static int xvid_feed(uint8_t *bs, int len)
     return got;
 }
 
-#ifdef WITH_DIVX3
+#ifdef WITH_OWN_DIVX3
 #include "msmpeg4.h"
 
 static int divx3_open(void)
@@ -1255,16 +1278,64 @@ static int divx3_decode(const uint8_t *bs, int len)
 #define divx3_close() ((void)0)
 #endif
 
-#ifdef WITH_H264
-#include "h264dec.h"
+#ifdef WITH_FFV
+#include "ffvdec.h"
 
-/* MP4: the 'avcC' record; AVI: none (the parameter sets are in the
- * frames). The pictures come out the file's reordering delay late, as
- * its edit list says (or later, if the stream says it needs more). */
-static int h264_open(void)
+/* FFmpeg's decoders, named here so that only those of this player are
+ * linked in (the structs are AVCodec: their insides are not used here) */
+#ifdef WITH_H264
+extern struct AVCodec h264_decoder;
+#endif
+#ifdef WITH_VC1
+extern struct AVCodec wmv1_decoder, wmv2_decoder, ff_wmv3_decoder, ff_vc1_decoder,
+                      msmpeg4v1_decoder, msmpeg4v2_decoder, msmpeg4v3_decoder;
+#endif
+
+/* Is the video codec decoded by FFmpeg (ffvdec.c)? */
+static int vc_ffv(void)
 {
-    if (!(V.h264 = h264_create(avi.v_extra, avi.v_extra_len, avi.v_delay))) {
-        msg("cannot start the H.264 decoder\n");
+#ifdef WITH_H264
+    if (avi.vcodec == VC_H264)
+        return 1;
+#endif
+#ifdef WITH_VC1
+    if (avi.vcodec == VC_WMV || avi.vcodec == VC_MSMPEG4 || avi.vcodec == VC_DIVX3)
+        return 1;
+#endif
+    return 0;
+}
+
+/* The decoder for the stream. H.264: MP4 gives the 'avcC' record, AVI
+ * none (the parameter sets are in the frames); the pictures come out the
+ * file's reordering delay late, as its edit list says (or later, if the
+ * stream says it needs more). WMV: its header from after the
+ * BITMAPINFOHEADER; B-frames make the decoder a picture late. */
+static int ffv_open(void)
+{
+    const void *codec = NULL;
+    const char *name = "H.264";
+
+#ifdef WITH_H264
+    if (avi.vcodec == VC_H264)
+        codec = &h264_decoder;
+#endif
+#ifdef WITH_VC1
+    if (avi.vcodec == VC_WMV) {
+        name = "Windows Media video";
+        codec = fourcc_in(avi.fourcc, "WMV1 ") ? (const void *)&wmv1_decoder :
+                fourcc_in(avi.fourcc, "WMV2 ") ? (const void *)&wmv2_decoder :
+                fourcc_in(avi.fourcc, "WMV3 ") ? (const void *)&ff_wmv3_decoder :
+                                                 (const void *)&ff_vc1_decoder;
+    } else if (avi.vcodec == VC_MSMPEG4 || avi.vcodec == VC_DIVX3) {
+        name = "MS-MPEG4";
+        codec = avi.vcodec == VC_DIVX3 ? (const void *)&msmpeg4v3_decoder :
+                fourcc_in(avi.fourcc, "MP42 DIV2 ") ? (const void *)&msmpeg4v2_decoder :
+                                                      (const void *)&msmpeg4v1_decoder;
+    }
+#endif
+    if (!codec || !(V.ffv = ffv_create(codec, avi.fourcc, avi.width, avi.height,
+                                       avi.v_extra, avi.v_extra_len, avi.v_delay))) {
+        msg("cannot start the %s decoder\n", name);
         return -1;
     }
     return 0;
@@ -1274,33 +1345,41 @@ static int h264_open(void)
  * comes out as many samples late as the stream reorders, tagged with its
  * own sample: its time is that sample's frame on the screen (MP4 with
  * B-frames: from the composition offsets), so a sample that gives no
- * picture (damaged) shifts none of the later ones. */
-static int h264_frame(int i, const uint8_t *bs, int len)
+ * picture (damaged) shifts none of the later ones. ASF's times are the
+ * decoding order's, and a picture is shown as much later as the stream
+ * reorders: at the time of the sample whose decoding gives it out. */
+static int ffv_frame(int i, const uint8_t *bs, int len)
 {
-    h264_pic p;
-    int n, d, f;
+    ffv_pic p;
+    int n, d;
+    long f;
 
     if (V.discont) {
-        h264_reset(V.h264);
+        ffv_reset(V.ffv);
         V.discont = 0;
     }
     /* Every sample is decoded in full, also when behind: a picture
      * decoded now may be shown later (B-frames), and the player may show
      * a picture it was late for */
-    if (!h264_decode(V.h264, i < avi.v.n ? bs : NULL, i < avi.v.n ? len : 0, i, &p))
+    if (!ffv_decode(V.ffv, i < avi.v.n ? bs : NULL, i < avi.v.n ? len : 0, i, &p))
         return 0;
-    if ((n = h264_delay(V.h264)) > avi.v_delay)
+    if ((n = ffv_delay(V.ffv)) > avi.v_delay)
         avi.v_delay = n;
-    if (avi.v_disp && p.tag >= 0 && p.tag < avi.v.n)
+    if (avi.v_ordered) {
+        V.pic_pts = frame_time(i);
+        f = (long)(V.pic_pts * avi.fps + 0.5);
+    } else if (avi.v_disp && p.tag >= 0 && p.tag < avi.v.n) {
         f = avi.v_disp[p.tag];
-    else                            /* without offsets: as many samples late */
+        V.pic_pts = f / avi.fps;
+    } else {                        /* without offsets: as many samples late */
         f = i - avi.v_delay;
-    V.pic_pts = f / avi.fps;
+        V.pic_pts = f / avi.fps;
+    }
     if (!VF.buf || V.pic_pts < VF.skip_before)
         return 0;
     if (p.width != VI.width || p.height != VI.height)
         vid_set_size(p.width, p.height);
-    h264_par(V.h264, &n, &d);
+    ffv_par(V.ffv, &n, &d);
     if (n != V.par_n || d != V.par_d) {
         V.par_n = n;
         V.par_d = d;
@@ -1310,18 +1389,20 @@ static int h264_frame(int i, const uint8_t *bs, int len)
             vid_set_aspect(avi_aspect());
     }
     VF.interlaced = p.interlaced;
-    h264_to_rgb(&p, VF.buf, VF.stride, VF.format);
+    ffv_to_rgb(&p, VF.buf, VF.stride, VF.format);
 #ifdef TINYVID_TRACE
     {   /* tests: which picture is shown as which frame (its luma's CRC-32) */
         uint32_t crc = 0;
         int y;
         for (y = 0; y < p.height; y++)
             crc = trace_crc(crc, p.y + (size_t)y * p.ystride, (size_t)p.width);
-        fprintf(stderr, "TRACE h264 frame %d luma %08x\n", f, (unsigned)crc);
+        fprintf(stderr, "TRACE h264 frame %ld luma %08x pts %.3f\n", f, (unsigned)crc, V.pic_pts);
     }
 #endif
     return 1;
 }
+#else
+#define vc_ffv() 0
 #endif
 
 /* Decode video chunk i into VF. Returns 1 if it holds a new picture.
@@ -1330,9 +1411,9 @@ static int video_decode(int i)
 {
     const chunk_t *c;
 
-#ifdef WITH_H264
-    if (avi.vcodec == VC_H264 && i >= avi.v.n)
-        return h264_frame(i, NULL, 0);
+#ifdef WITH_FFV
+    if (vc_ffv() && i >= avi.v.n)
+        return ffv_frame(i, NULL, 0);
 #endif
     c = &avi.v.c[i];
     if (!c->size)
@@ -1358,12 +1439,12 @@ static int video_decode(int i)
     if (avi.vcodec == VC_MJPEG)
         return V.late ? 0 : mjpeg_decode(V.buf, (int)c->size);
 #endif
+#ifdef WITH_FFV
+    if (vc_ffv())
+        return ffv_frame(i, V.buf, (int)c->size);
+#endif
     if (avi.vcodec == VC_DIVX3)
         return divx3_decode(V.buf, (int)c->size);
-#ifdef WITH_H264
-    if (avi.vcodec == VC_H264)
-        return h264_frame(i, V.buf, (int)c->size);
-#endif
     return xvid_feed(V.buf, (int)c->size);
 }
 
@@ -1373,9 +1454,9 @@ static int video_open(void)
     xvid_dec_create_t dc;
 
     V.buf = xrealloc(NULL, (size_t)avi.v.max + 64);
-#ifdef WITH_H264
-    if (avi.vcodec == VC_H264)
-        return h264_open();
+#ifdef WITH_FFV
+    if (vc_ffv())
+        return ffv_open();
 #endif
     if (avi.vcodec != VC_MPEG4 && avi.vcodec != VC_DIVX3)
         return 0;
@@ -1413,8 +1494,8 @@ static void video_close(void)
         xvid_decore(V.xvid, XVID_DEC_DESTROY, NULL, NULL);
     if (V.divx3)
         divx3_close();
-#ifdef WITH_H264
-    h264_destroy(V.h264);
+#ifdef WITH_FFV
+    ffv_destroy(V.ffv);
 #endif
     free(V.buf);
     memset(&V, 0, sizeof(V));
@@ -1479,10 +1560,8 @@ static int avi_video(double *pts)
     double t;
     int r, end = avi.v.n;
 
-#ifdef WITH_H264
-    if (avi.vcodec == VC_H264)      /* then the pictures the decoder holds */
+    if (vc_ffv())                   /* then the pictures the decoder holds */
         end += avi.v_delay;
-#endif
     if (V.next >= end)
         return -1;
     t = frame_time(V.next);
@@ -1505,10 +1584,8 @@ static int avi_video(double *pts)
     V.late = t < VF.skip_before;
     r = video_decode(V.next++);
     V.late = 0;
-#ifdef WITH_H264
-    if (r == 1 && avi.vcodec == VC_H264)
+    if (r == 1 && vc_ffv())
         *pts = V.pic_pts;           /* the picture's own time */
-#endif
     return r;
 }
 
