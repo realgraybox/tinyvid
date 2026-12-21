@@ -81,7 +81,7 @@ void h264_destroy(h264_dec *d)
     free(d);
 }
 
-int h264_decode(h264_dec *d, const uint8_t *buf, int len, h264_pic *pic)
+int h264_decode(h264_dec *d, const uint8_t *buf, int len, long long tag, h264_pic *pic)
 {
     AVPacket pkt;
     int got = 0;
@@ -102,8 +102,11 @@ int h264_decode(h264_dec *d, const uint8_t *buf, int len, h264_pic *pic)
         pkt.data = d->buf;
         pkt.size = len;
     }
+    d->c->reordered_opaque = tag;   /* (FFmpeg gives it to the picture this
+                                     * sample starts, and keeps it with it) */
     if (avcodec_decode_video2(d->c, d->f, &got, &pkt) < 0 || !got || !d->f->data[0])
         return 0;
+    pic->tag = d->f->reordered_opaque;
     pic->y = d->f->data[0];
     pic->u = d->f->data[1];
     pic->v = d->f->data[2];

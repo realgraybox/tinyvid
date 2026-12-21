@@ -15,6 +15,7 @@ typedef struct {
     int ystride, cstride;
     int width, height;              /* cropped */
     int interlaced, bt709;          /* how the stream marks it */
+    long long tag;                  /* the tag of the sample it is from */
 } h264_pic;
 
 /* A decoder for MP4 samples (NAL units with length fields) of the stream
@@ -23,10 +24,11 @@ typedef struct {
 h264_dec *h264_create(const uint8_t *avcc, int len, int delay);
 void h264_destroy(h264_dec *d);
 
-/* Decode one sample (len 0: at the end, a delayed picture). Pictures come
- * out in display order, h264_delay() samples later, one a sample.
- * Returns 1 with a picture in *pic, else 0. */
-int h264_decode(h264_dec *d, const uint8_t *buf, int len, h264_pic *pic);
+/* Decode one sample (len 0: at the end, a delayed picture), tagged with
+ * tag. Pictures come out in display order, h264_delay() samples later,
+ * one a sample (none for a sample too damaged), each with the tag of its
+ * own sample. Returns 1 with a picture in *pic, else 0. */
+int h264_decode(h264_dec *d, const uint8_t *buf, int len, long long tag, h264_pic *pic);
 
 /* Samples between a sample and its picture (may grow at the start) */
 int h264_delay(const h264_dec *d);

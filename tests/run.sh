@@ -336,10 +336,17 @@ for o in "" "-s 3.3" "-s 6.9"; do
     python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
     python3 tests/h264check.py tests/trace.txt tests/ref.yuv 320 240
 done
-echo "== h264_noedts.mp4 (no edit list: the decoder finds its delay)"
+echo "== h264_drop.mp4: B-frames missing (filler): each picture still at its own time"
+python3 tests/h264drop.py $C/h264_film.mp4 $C/h264_drop.mp4 10 > /dev/null
+for o in "" "-s 7.3"; do
+    printf '%s: ' "${o:-from the start}"
+    timeout 6 ./mp4play-sim $o $C/h264_drop.mp4 2>tests/trace.txt || true
+    python3 tests/h264check.py tests/trace.txt tests/ref.yuv 320 240
+done
+echo "== h264_noedts.mp4 (no edit list: the first picture at its composition time, frame 2)"
 timeout 6 ./mp4play-sim $C/h264_noedts.mp4 2>tests/trace.txt || true
 python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
-python3 tests/h264check.py tests/trace.txt tests/ref.yuv 320 240
+python3 tests/h264check.py tests/trace.txt tests/ref.yuv 320 240 2
 echo "== mp4play: pause, frame steps, jumps, click"
 ./mp4play-sim -s 2 $C/h264_film.mp4 2>tests/trace.txt &
 PLAYER=$!

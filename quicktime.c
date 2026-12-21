@@ -56,7 +56,7 @@ typedef struct {
     uint32_t timescale;
     uint8_t *sd;                    /* the first sample description */
     uint32_t sd_len;
-    qtab_t   stts, stss, stsc, stsz, stco;
+    qtab_t   stts, stss, stsc, stsz, stco, ctts;
     uint32_t stsz_const;            /* all samples this size (0: a table) */
     int      co64, has_stss;
     long long shift;                /* edit list: media time shown at 0 */
@@ -117,6 +117,7 @@ static void qt_free(qtrak_t *t)
     free(t->stsc.p);
     free(t->stsz.p);
     free(t->stco.p);
+    free(t->ctts.p);
     memset(t, 0, sizeof(*t));
 }
 
@@ -296,6 +297,31 @@ done:
         double d = (double)qt_start(t) * avi.fps / t->timescale;
         if (d > -1000 && d < 1000)
             avi.v_delay = (int)(d + (d < 0 ? -0.5 : 0.5));
+    }
+    /* With composition offsets (B-frames): each sample's frame on the
+     * screen, from its decoding time, its offset and the edit list, so a
+     * picture is shown at its own time, also where a damaged sample gave
+     * none (H.264). The offsets are taken as signed, as most readers do. */
+    if (t->ctts.n && avi.fps > 0 && total) {
+        qtime_t q2 = { 0, 0 };
+        long long dts = 0, start = qt_start(t);
+        uint32_t e = 0, left = 0, k;
+        avi.v_disp = xrealloc(NULL, (size_t)total * sizeof(int32_t));
+        for (k = 0; k < total; k++) {
+            int32_t off = 0;
+            double v;
+            while (e < t->ctts.n && !left)
+                if (!(left = be32(t->ctts.p + 8 * e)))
+                    e++;
+            if (e < t->ctts.n) {
+                off = (int32_t)be32(t->ctts.p + 8 * e + 4);
+                if (!--left)
+                    e++;
+            }
+            v = (double)(dts + off - start) * avi.fps / t->timescale;
+            avi.v_disp[k] = (int32_t)(v < 0 ? v - 0.5 : v + 0.5);
+            dts += qt_advance(t, &q2, 1);
+        }
     }
     avi.vstream = 0;
     QT.video = 1;
@@ -616,6 +642,9 @@ static void qt_atoms(foff_t start, foff_t end, qtrak_t *t, int depth)
                 break;
             case QT('s','t','t','s'):
                 qt_table(&t->stts, body, len, 8, 8);
+                break;
+            case QT('c','t','t','s'):   /* composition offsets (B-frames) */
+                qt_table(&t->ctts, body, len, 8, 8);
                 break;
             case QT('d','r','e','f'):
                 /* A Mac alias to another file (not "self-contained", flag 1):

@@ -260,9 +260,11 @@ third of it). Its pictures are
 FFmpeg's, byte for byte (the tests compare them), turned into RGB with the
 BT.709 colours of HD video (BT.601 for SD that says nothing). H.264 needs
 more CPU than MPEG-4 ASP: a 1280x536 film takes about 10 % of a 2 GHz
-core to decode, 1080p about 2.5 times that. Each sample of an MP4 file is
-one picture; they come out of the decoder as many samples late as the
-stream reorders them, which the file's edit list says. Every picture is decoded,
+core to decode, 1080p about 2.5 times that. Each picture is shown at its
+own time: the decoder hands them out in display order, each tagged with
+its sample, whose time comes from the file's tables (decoding time,
+composition offset, edit list), so a damaged sample that gives no picture
+moves none of the others. Every picture is decoded,
 also when the player is behind (the pictures a B-frame needs come before
 it), so a machine too slow for a film falls behind more than with Xvid:
 `ffmpeg -i in.mp4 -vf scale=1280:-2 -c:a copy out.mp4` makes a smaller

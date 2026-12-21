@@ -44,14 +44,14 @@ int main(int argc, char **argv)
         if (fread(b, 1, (size_t)n, s) != (size_t)n)
             break;
         samples++;
-        if (h264_decode(d, b, n, &p)) {
+        if (h264_decode(d, b, n, samples - 1, &p)) {
             put(o, &p);
             pics++;
             w = p.width;
             h = p.height;
         }
     }
-    for (k = 0; k < 16 && h264_decode(d, NULL, 0, &p); k++, pics++)
+    for (k = 0; k < 16 && h264_decode(d, NULL, 0, -1, &p); k++, pics++)
         put(o, &p);                 /* the delayed pictures */
     printf("%d samples, %d pictures %dx%d, delay %d\n", samples, pics, w, h, h264_delay(d));
     h264_destroy(d);

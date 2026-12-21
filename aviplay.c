@@ -198,6 +198,7 @@ static struct {
     int mov;                        /* a QuickTime file */
     int bottom_first;               /* interlaced MJPEG: the first field is the bottom one */
     int v_delay;                    /* frames before the first shown (edit list) */
+    int32_t *v_disp;                /* MP4 with B-frames: each sample's frame shown */
     uint8_t *v_extra;               /* MPEG-4 stream headers kept apart */
     int v_extra_len;
     int a_pcm;                      /* PCM_BE16, PCM_S8 */
@@ -570,6 +571,7 @@ static void avi_close(void)
     free(avi.a.c);
     free(avi.a_start);
     free(avi.v_extra);
+    free(avi.v_disp);
     memset(&avi, 0, sizeof(avi));
 }
 
@@ -824,6 +826,7 @@ static struct {
     void    *divx3;                 /* ms_dec */
     void    *h264;                  /* h264_dec */
     int      par_n, par_d;          /* H.264: the pixel aspect shown */
+    double   pic_pts;               /* H.264: the time of the picture decoded */
     int      late;                  /* this frame won't be shown: no picture */
     uint8_t *buf;                   /* compressed frame (+ padding) */
     int      next;                  /* next chunk to decode */
@@ -1108,11 +1111,15 @@ static int h264_open(void)
     return 0;
 }
 
-/* Chunk i (or past the last chunk: the delayed pictures) */
+/* Chunk i (or past the last chunk: the delayed pictures). A picture
+ * comes out as many samples late as the stream reorders, tagged with its
+ * own sample: its time is that sample's frame on the screen (MP4 with
+ * B-frames: from the composition offsets), so a sample that gives no
+ * picture (damaged) shifts none of the later ones. */
 static int h264_frame(int i, const uint8_t *bs, int len)
 {
     h264_pic p;
-    int n, d;
+    int n, d, f;
 
     if (V.discont) {
         h264_reset(V.h264);
@@ -1121,11 +1128,16 @@ static int h264_frame(int i, const uint8_t *bs, int len)
     /* Every sample is decoded in full, also when behind: a picture
      * decoded now may be shown later (B-frames), and the player may show
      * a picture it was late for */
-    if (!h264_decode(V.h264, i < avi.v.n ? bs : NULL, i < avi.v.n ? len : 0, &p))
+    if (!h264_decode(V.h264, i < avi.v.n ? bs : NULL, i < avi.v.n ? len : 0, i, &p))
         return 0;
     if ((n = h264_delay(V.h264)) > avi.v_delay)
         avi.v_delay = n;
-    if (!VF.buf || V.late)
+    if (avi.v_disp && p.tag >= 0 && p.tag < avi.v.n)
+        f = avi.v_disp[p.tag];
+    else                            /* without offsets: as many samples late */
+        f = i - avi.v_delay;
+    V.pic_pts = f / avi.fps;
+    if (!VF.buf || V.pic_pts < VF.skip_before)
         return 0;
     if (p.width != VI.width || p.height != VI.height)
         vid_set_size(p.width, p.height);
@@ -1155,7 +1167,7 @@ static int h264_frame(int i, const uint8_t *bs, int len)
         for (y = 0; y < p.height; y++)
             for (x = 0; x < p.width; x++)
                 crc = tab[(crc ^ p.y[(size_t)y * p.ystride + x]) & 255] ^ (crc >> 8);
-        fprintf(stderr, "TRACE h264 frame %d luma %08x\n", i - avi.v_delay, (unsigned)(crc ^ 0xFFFFFFFFu));
+        fprintf(stderr, "TRACE h264 frame %d luma %08x\n", f, (unsigned)(crc ^ 0xFFFFFFFFu));
     }
 #endif
     return 1;
@@ -1340,6 +1352,10 @@ static int avi_video(double *pts)
     V.late = t < VF.skip_before;
     r = video_decode(V.next++);
     V.late = 0;
+#ifdef WITH_H264
+    if (r == 1 && avi.vcodec == VC_H264)
+        *pts = V.pic_pts;           /* the picture's own time */
+#endif
     return r;
 }
 
