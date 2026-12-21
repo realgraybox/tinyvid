@@ -126,7 +126,7 @@ endif
 ifeq ($(H264),1)
     PLAYERS += mp4play
     MULTI_H264 = -DWITH_H264
-    MULTI_H264_OBJS = $(O)/h264dec.o $(FF_LIB)
+    MULTI_H264_OBJS = $(O)/h264dec.o $(O)/libm_compat.o $(FF_LIB)
 endif
 ifneq ($(AC3),1)
     CPPFLAGS += -DNO_AC3
@@ -217,7 +217,7 @@ mpegplay: $(O)/mpegplay.o $(PLAYER_OBJS) $(MPEG2_LIB) $(A52_LIB) $(CONFIG_STAMP)
 	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $(LINKED) $(LDLIBS)
 
 # mp4play: aviplay.c with H.264
-mp4play: $(O)/mp4play.o $(AVI_CODECS) $(O)/h264dec.o $(FF_LIB) $(PLAYER_OBJS) $(XVID_LIB) $(AVI_A52) $(CONFIG_STAMP)
+mp4play: $(O)/mp4play.o $(AVI_CODECS) $(O)/h264dec.o $(O)/libm_compat.o $(FF_LIB) $(PLAYER_OBJS) $(XVID_LIB) $(AVI_A52) $(CONFIG_STAMP)
 	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $(LINKED) $(LDLIBS)
 
 $(O)/mp4play.o: aviplay.c quicktime.c msmpeg4.h wmadec.h aacdec.h h264dec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
@@ -236,7 +236,7 @@ $(O)/ffmpeg/%.o: $(FF_DIR)/%.c $(CONFIG_STAMP)
 $(O)/libm_compat.o: libm_compat.c $(CONFIG_STAMP) | $(O)
 	$(CC) $(BASE) $(CFLAGS) -fno-builtin -c -o $@ $<
 
-$(FF_LIB): $(FF_OBJS) $(O)/libm_compat.o
+$(FF_LIB): $(FF_OBJS)
 	rm -f $@
 	$(AR) rcs $@ $^
 
@@ -365,9 +365,9 @@ aviplay-sim: aviplay.c quicktime.c video/player.c video/player.h tests/audio_sim
 	$(CC) $(CPPFLAGS) $(AVI_INC) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DTINYVID_TRACE -o $@ \
 		aviplay.c video/player.c tests/audio_sim.c $(AVI_CODECS) $(XVID_LIB) $(AVI_A52) $(LDBASE) $(LDFLAGS) $(LDLIBS)
 
-mp4play-sim: aviplay.c quicktime.c h264dec.h video/player.c video/player.h tests/audio_sim.c $(AVI_CODECS) $(O)/h264dec.o $(FF_LIB) $(XVID_LIB) $(AVI_A52)
+mp4play-sim: aviplay.c quicktime.c h264dec.h video/player.c video/player.h tests/audio_sim.c $(AVI_CODECS) $(O)/h264dec.o $(O)/libm_compat.o $(FF_LIB) $(XVID_LIB) $(AVI_A52)
 	$(CC) $(CPPFLAGS) $(AVI_INC) -DWITH_H264 $(BASE) $(CFLAGS) $(WARN) -std=c99 -DTINYVID_TRACE -o $@ \
-		aviplay.c video/player.c tests/audio_sim.c $(AVI_CODECS) $(O)/h264dec.o $(FF_LIB) $(XVID_LIB) $(AVI_A52) $(LDBASE) $(LDFLAGS) $(LDLIBS)
+		aviplay.c video/player.c tests/audio_sim.c $(AVI_CODECS) $(O)/h264dec.o $(O)/libm_compat.o $(FF_LIB) $(XVID_LIB) $(AVI_A52) $(LDBASE) $(LDFLAGS) $(LDLIBS)
 
 mpegplay-sim: mpegplay.c video/player.c video/player.h tests/audio_sim.c $(MPEG2_LIB) $(A52_LIB)
 	$(CC) $(CPPFLAGS) $(MPEG_INC) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DTINYVID_TRACE -o $@ \
