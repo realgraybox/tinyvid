@@ -1,0 +1,722 @@
+From 460e44046a04670a7d95ee71371fb221228fd00c Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Mon, 21 Dec 2026 16:04:17 +0100
+Subject: [PATCH] AVI_MOV=1, MULTI_WMV=0, and about 70-95 KB less in each
+ player
+
+Options for the players as they were before mp4play and wmvplay:
+
+- make AVI_MOV=1: aviplay reads MP4 and QuickTime files too, as aviplay
+  did then (mp4play's container; with the codecs aviplay has, AVI_AAC=1
+  and AVI_H264=1 for the rest). Its hint for an H.264 MP4 file then names
+  AVI_H264=1.
+- make MULTI_WMV=0: tinyvid without wmvplay, its ASF reader and the codecs
+  only it has (WMA Pro; FFmpeg's WMV / VC-1 unless AVI_VC1=1); no wmvplay
+  link from install-multi.
+
+  make H264=0 VC1=0 AAC=0 WMAPRO=0 AVI_MOV=1 MULTI_WMV=0 aviplay mpegplay multi
+
+  gives those players, smaller than they were (x86-64, code): aviplay
+  322.5 KB (387.6 KB at 9dc8cf9), mpegplay 201.3 KB (199.9), tinyvid
+  399.8 KB (464.0).
+
+Smaller, with the same pictures and sound:
+
+- Xvid: its colour conversions other than to BGRA, RGB565, RGB555 and
+  YV12 (and all of its encoder's to YV12), and its postprocessing, which
+  tinyvid never asks for, are no longer linked in: 68.6 KB in each player
+  with Xvid. xvid.c, image/image.c and decoder.c are compiled with those
+  names mapped to stubs in xvid_trim.c; Xvid's files are not changed.
+  make XVID_TRIM=0: all of it.
+- FFmpeg: MPEG-4's quarter-pel workaround in h263dec.c (its decoder isn't
+  built; the workaround kept 15 KB of MPEG-4 qpel code in the WMV build),
+  lowres decoding in mpegvideo.c (3 KB), and H.264's 2x2 qpel row, which
+  H.264 never uses (2.8 KB). Marked "tinyvid".
+- The 4 KB of silence for mute in .bss instead of the file.
+
+Code sizes (x86-64, dynamic, before -> after): aviplay 387.4 -> 314.7 KB,
+mp4play 564.8 -> 489.0, wmvplay 645.1 -> 552.0, mpegplay 205.4 -> 201.3,
+tinyvid 906.3 -> 810.3.
+
+Fixed: tinyvid built with AVI_H264=1 did not link (its FFmpeg library was
+chosen from "hh" with $(filter)). The release target's options name
+WMAPRO, VC1, AVI_VC1, AVI_AAC and the new ones too.
+
+Tests: aviplay with AVI_MOV=1 on three QuickTime/MP4 files; tinyvid with
+MULTI_WMV=0; and tests/xviddump.c, a checksum of every picture of five
+MPEG-4 streams (B-frames, quarter-pel, interlaced) in BGRA, RGB565,
+RGB555 and I420 from Xvid as built and with XVID_TRIM=0: all the same.
+The full suite as before; FFmpeg's pictures still exactly ffmpeg's.
+---
+ Makefile                                  |  82 ++++++++++++--
+ README.md                                 |  21 +++-
+ aviplay.c                                 |  12 ++-
+ dist/NOTICE                               |  12 ++-
+ quicktime.c                               |   3 +
+ tests/run.sh                              |  36 +++++++
+ tests/xviddump.c                          | 126 ++++++++++++++++++++++
+ third_party/ffmpeg/libavcodec/dsputil.c   |   5 +-
+ third_party/ffmpeg/libavcodec/h263dec.c   |   3 +
+ third_party/ffmpeg/libavcodec/mpegvideo.c |   5 +
+ tinyvid.c                                 |   6 +-
+ video/player.c                            |   2 +-
+ xvid_trim.c                               |  63 +++++++++++
+ 13 files changed, 353 insertions(+), 23 deletions(-)
+ create mode 100644 tests/xviddump.c
+ create mode 100644 xvid_trim.c
+
+diff --git a/Makefile b/Makefile
+index 327d808..0405473 100644
+--- a/Makefile
++++ b/Makefile
+@@ -33,6 +33,12 @@
+ #                             and MPEG-4 ASP files only
+ #   make AVI_VC1=1            aviplay: WMV 7/8/9 and VC-1 AVI files too
+ #   make AVI_AAC=1            aviplay: AAC sound in AVI files too
++#   make AVI_MOV=1            aviplay: MP4 and QuickTime files too, as mp4play
++#                             (with its codecs that aviplay has; AVI_AAC=1 and
++#                             AVI_H264=1 for AAC and H.264)
++#   make MULTI_WMV=0          tinyvid: no wmvplay (ASF files), nor its codecs
++#                             that only it has (WMA Pro; FFmpeg's WMV / VC-1
++#                             unless AVI_VC1=1)
+ #   make MP2=1                aviplay, mp4play: also MPEG-1/2 Layer I/II sound
+ #                             (mpegplay always has it)
+ #   make AC3=0                aviplay, mp4play: no AC3 sound (liba52, ~25 KB
+@@ -40,6 +46,9 @@
+ #   make AAC=0                mp4play: no AAC sound, ~24 KB less
+ #   make H264=0               mp4play: no H.264 (~200 KB less): MP4 files
+ #                             with MPEG-4 ASP or Motion-JPEG only
++#   make XVID_TRIM=0          all of xvidcore's decoder (by default without its
++#                             colour conversions tinyvid doesn't use and its
++#                             postprocessing, which it never asks for: ~68 KB)
+ #   make SMALL_FONTS=1        on-screen text from the 6x13 font only (~17 KB
+ #                             smaller; large screens get it scaled up)
+ #   make XSHM=1               MIT-SHM pictures (needs libXext): pictures cost
+@@ -78,6 +87,9 @@ AVI_H264 ?= 0
+ VC1     ?= 1
+ AVI_VC1 ?= 0
+ AVI_AAC ?= 0
++AVI_MOV ?= 0
++MULTI_WMV ?= 1
++XVID_TRIM ?= 1
+ XSHM    ?= 0
+ SMALL_FONTS ?= 0
+ DEBUG   ?= 0
+@@ -136,13 +148,14 @@ endif
+ # (ASF), each with its own codecs (_DEFS, _CODECS); tinyvid has all three,
+ # and all the codecs. The FFmpeg decoders each one plays (_FF: h for H.264,
+ # w for WMV / VC-1 / MS-MPEG4) choose its FFmpeg library, $(O)/libff-*.a.
+-AVI_DEFS   = -DNO_MOV -DNO_ASF
++AVI_DEFS   = $(if $(filter 1,$(AVI_MOV)),,-DNO_MOV) -DNO_ASF
+ MP4_DEFS   = -DNO_AVI -DNO_ASF
+ WMV_DEFS   = -DNO_AVI -DNO_MOV
+ AVI_FF     = $(if $(filter 1,$(AVI_H264)),h)$(if $(filter 1,$(AVI_VC1)),w)
+ MP4_FF     = $(if $(filter 1,$(H264)),h)
+ WMV_FF     = $(if $(filter 1,$(VC1)),w)
+-MULTI_FF   = $(if $(filter h,$(subst w,,$(AVI_FF)$(MP4_FF))),h)$(if $(findstring w,$(AVI_FF)$(WMV_FF)),w)
++MULTI_WMV_FF = $(if $(filter 1,$(MULTI_WMV)),$(WMV_FF))
++MULTI_FF   = $(if $(findstring h,$(AVI_FF)$(MP4_FF)),h)$(if $(findstring w,$(AVI_FF)$(MULTI_WMV_FF)),w)
+ FF_USE     = $(if $(1),$(O)/ffvdec.o $(O)/libm_compat.o $(O)/libff-$(1).a)
+ # DivX 3: tinyvid's msmpeg4.c, or FFmpeg's where the WMV decoders are in
+ ifeq ($(DIVX3),1)
+@@ -181,10 +194,13 @@ endif
+ ifeq ($(H264),1)
+     MP4_DEFS += -DWITH_H264
+ endif
+-MULTI_DEFS   = $(sort $(filter -DWITH_%,$(AVI_DEFS) $(MP4_DEFS) $(WMV_DEFS)))
++# tinyvid: all players, or without wmvplay (MULTI_WMV=0: no ASF reader)
++MULTI_PLAYERS = $(if $(filter 1,$(MULTI_WMV)),$(PLAYERS),$(filter-out wmvplay,$(PLAYERS)))
++MULTI_NO     = $(if $(filter 1,$(MULTI_WMV)),,-DNO_ASF)
++MULTI_DEFS   = $(sort $(filter -DWITH_%,$(AVI_DEFS) $(MP4_DEFS) $(if $(MULTI_NO),,$(WMV_DEFS)))) $(MULTI_NO)
+ # (each player's FFmpeg library left out: tinyvid has its own, MULTI_FF)
+ MULTI_CODECS = $(sort $(filter-out $(O)/libff-%.a $(if $(findstring w,$(MULTI_FF)),$(O)/msmpeg4.o), \
+-                   $(AVI_CODECS) $(WMV_CODECS) $(MP4_CODECS))) $(call FF_USE,$(MULTI_FF))
++                   $(AVI_CODECS) $(if $(MULTI_NO),,$(WMV_CODECS)) $(MP4_CODECS))) $(call FF_USE,$(MULTI_FF))
+ AVI_CODECS  += $(call FF_USE,$(AVI_FF))
+ MP4_CODECS  += $(call FF_USE,$(MP4_FF))
+ WMV_CODECS  += $(call FF_USE,$(WMV_FF))
+@@ -211,7 +227,7 @@ LDLIBS += $(X11_EXT) $(X11_LIBS) -lm
+ 
+ # The options of this build, kept in $(O)/config: when they change, every
+ # object is rebuilt (make STATIC=1 after make, or make release MJPEG=1 ...).
+-CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(DIVX3)|$(WMA)|$(WMAPRO)|$(MP2)|$(AC3)|$(AAC)|$(H264)|$(AVI_H264)|$(VC1)|$(AVI_VC1)|$(AVI_AAC)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
++CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(DIVX3)|$(WMA)|$(WMAPRO)|$(MP2)|$(AC3)|$(AAC)|$(H264)|$(AVI_H264)|$(VC1)|$(AVI_VC1)|$(AVI_AAC)|$(AVI_MOV)|$(MULTI_WMV)|$(XVID_TRIM)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
+ CONFIG_STAMP = $(O)/config
+ $(shell mkdir -p $(O); echo '$(subst ','',$(CONFIG))' > $(O)/config.new; \
+         if cmp -s $(O)/config.new $(O)/config; then rm -f $(O)/config.new; \
+@@ -322,7 +338,7 @@ $(O)/video/player.o: video/player.c video/player.h audio/audio.h third_party/xbm
+ 	@mkdir -p $(dir $@)
+ 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
+ 
+-$(O)/aviplay.o: aviplay.c msmpeg4.h wmadec.h ffvdec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
++$(O)/aviplay.o: aviplay.c quicktime.c msmpeg4.h wmadec.h ffvdec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
+ 	$(CC) $(CPPFLAGS) $(AVI_INC) $(AVI_DEFS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
+ 
+ $(O)/mpegplay.o: mpegplay.c video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP) | $(O)
+@@ -355,7 +371,7 @@ tinyvid: $(O)/tinyvid.o $(O)/multi/aviplay.o $(MULTI_CODECS) $(O)/multi/mpegplay
+ 	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $(LINKED) $(LDLIBS)
+ 
+ $(O)/tinyvid.o: tinyvid.c video/player.h Makefile $(CONFIG_STAMP) | $(O)
+-	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
++	$(CC) $(CPPFLAGS) $(MULTI_NO) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
+ 
+ $(O)/multi/aviplay.o: aviplay.c quicktime.c asf.c msmpeg4.h wmadec.h wmapro.h aacdec.h ffvdec.h video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP)
+ 	@mkdir -p $(dir $@)
+@@ -391,7 +407,55 @@ $(O)/mdct.o: mdct.c mdct.h $(CONFIG_STAMP) | $(O)
+ $(O)/aacdec.o: aacdec.c aacdec.h aactab.h vlc.h $(CONFIG_STAMP) | $(O)
+ 	$(CC) $(BASE) $(CFLAGS) -fno-builtin -c -o $@ $<
+ 
++# xvidcore's decoder without what tinyvid never uses (xvid_trim.c): xvid.c,
++# image/image.c and decoder.c compiled with those names mapped to stubs,
++# xvidcore's files unchanged. XVID_TRIM=0: all of xvidcore's decoder.
++XVID_TRIM_OUT = yv12_to_rgb=tinyvid_xvid_unused_ptr yv12_to_rgb_c=tinyvid_xvid_unused \
++    yv12_to_bgr=tinyvid_xvid_unused_ptr yv12_to_bgr_c=tinyvid_xvid_unused \
++    yv12_to_abgr=tinyvid_xvid_unused_ptr yv12_to_abgr_c=tinyvid_xvid_unused \
++    yv12_to_rgba=tinyvid_xvid_unused_ptr yv12_to_rgba_c=tinyvid_xvid_unused \
++    yv12_to_argb=tinyvid_xvid_unused_ptr yv12_to_argb_c=tinyvid_xvid_unused \
++    yv12_to_yuyv=tinyvid_xvid_unused_ptr yv12_to_yuyv_c=tinyvid_xvid_unused \
++    yv12_to_uyvy=tinyvid_xvid_unused_ptr yv12_to_uyvy_c=tinyvid_xvid_unused \
++    yv12_to_bgri=tinyvid_xvid_unused_ptr yv12_to_bgri_c=tinyvid_xvid_unused \
++    yv12_to_abgri=tinyvid_xvid_unused_ptr yv12_to_abgri_c=tinyvid_xvid_unused \
++    yv12_to_rgbai=tinyvid_xvid_unused_ptr yv12_to_rgbai_c=tinyvid_xvid_unused \
++    yv12_to_argbi=tinyvid_xvid_unused_ptr yv12_to_argbi_c=tinyvid_xvid_unused \
++    yv12_to_yuyvi=tinyvid_xvid_unused_ptr yv12_to_yuyvi_c=tinyvid_xvid_unused \
++    yv12_to_uyvyi=tinyvid_xvid_unused_ptr yv12_to_uyvyi_c=tinyvid_xvid_unused
++XVID_TRIM_IN  = rgb555_to_yv12=tinyvid_xvid_unused_ptr rgb555_to_yv12_c=tinyvid_xvid_unused \
++    rgb565_to_yv12=tinyvid_xvid_unused_ptr rgb565_to_yv12_c=tinyvid_xvid_unused \
++    rgb_to_yv12=tinyvid_xvid_unused_ptr rgb_to_yv12_c=tinyvid_xvid_unused \
++    bgr_to_yv12=tinyvid_xvid_unused_ptr bgr_to_yv12_c=tinyvid_xvid_unused \
++    bgra_to_yv12=tinyvid_xvid_unused_ptr bgra_to_yv12_c=tinyvid_xvid_unused \
++    abgr_to_yv12=tinyvid_xvid_unused_ptr abgr_to_yv12_c=tinyvid_xvid_unused \
++    rgba_to_yv12=tinyvid_xvid_unused_ptr rgba_to_yv12_c=tinyvid_xvid_unused \
++    argb_to_yv12=tinyvid_xvid_unused_ptr argb_to_yv12_c=tinyvid_xvid_unused \
++    yuyv_to_yv12=tinyvid_xvid_unused_ptr yuyv_to_yv12_c=tinyvid_xvid_unused \
++    uyvy_to_yv12=tinyvid_xvid_unused_ptr uyvy_to_yv12_c=tinyvid_xvid_unused \
++    rgb555i_to_yv12=tinyvid_xvid_unused_ptr rgb555i_to_yv12_c=tinyvid_xvid_unused \
++    rgb565i_to_yv12=tinyvid_xvid_unused_ptr rgb565i_to_yv12_c=tinyvid_xvid_unused \
++    rgbi_to_yv12=tinyvid_xvid_unused_ptr rgbi_to_yv12_c=tinyvid_xvid_unused \
++    bgri_to_yv12=tinyvid_xvid_unused_ptr bgri_to_yv12_c=tinyvid_xvid_unused \
++    bgrai_to_yv12=tinyvid_xvid_unused_ptr bgrai_to_yv12_c=tinyvid_xvid_unused \
++    abgri_to_yv12=tinyvid_xvid_unused_ptr abgri_to_yv12_c=tinyvid_xvid_unused \
++    rgbai_to_yv12=tinyvid_xvid_unused_ptr rgbai_to_yv12_c=tinyvid_xvid_unused \
++    argbi_to_yv12=tinyvid_xvid_unused_ptr argbi_to_yv12_c=tinyvid_xvid_unused \
++    yuyvi_to_yv12=tinyvid_xvid_unused_ptr yuyvi_to_yv12_c=tinyvid_xvid_unused \
++    uyvyi_to_yv12=tinyvid_xvid_unused_ptr uyvyi_to_yv12_c=tinyvid_xvid_unused
++XVID_TRIM_PP  = init_postproc=tinyvid_xvid_init_postproc image_postproc=tinyvid_xvid_postproc
++ifeq ($(XVID_TRIM),1)
++$(O)/xvid/xvid.o:        XVID_D = $(addprefix -D,$(XVID_TRIM_OUT) $(XVID_TRIM_IN))
++$(O)/xvid/image/image.o: XVID_D = $(addprefix -D,$(XVID_TRIM_OUT))
++$(O)/xvid/decoder.o:     XVID_D = $(addprefix -D,$(XVID_TRIM_PP))
++XVID_OBJS += $(O)/xvid/xvid_trim.o
++endif
++
+ $(O)/xvid/%.o: third_party/xvidcore/src/%.c $(CONFIG_STAMP)
++	@mkdir -p $(dir $@)
++	$(CC) $(BASE) $(CFLAGS) $(XVID_ARCH) $(XVID_D) -I./third_party/xvidcore/src -c -o $@ $<
++
++$(O)/xvid/xvid_trim.o: xvid_trim.c $(CONFIG_STAMP)
+ 	@mkdir -p $(dir $@)
+ 	$(CC) $(BASE) $(CFLAGS) $(XVID_ARCH) -I./third_party/xvidcore/src -c -o $@ $<
+ 
+@@ -423,7 +487,7 @@ SHA256SUM ?= sha256sum
+ release: $(PLAYERS) tinyvid
+ 	@VERSION="$(VERSION)" CC="$(CC)" O="$(O)" STATIC="$(STATIC)" UPX="$(UPX)" \
+ 	 SHA256SUM="$(SHA256SUM)" CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)" \
+-	 OPTIONS="STATIC=$(STATIC) XSHM=$(XSHM) MJPEG=$(MJPEG) DIVX3=$(DIVX3) WMA=$(WMA) MP2=$(MP2) AC3=$(AC3) AAC=$(AAC) H264=$(H264) AVI_H264=$(AVI_H264) SMALL_FONTS=$(SMALL_FONTS) AUDIO=$(strip $(AUDIO))" \
++	 OPTIONS="STATIC=$(STATIC) XSHM=$(XSHM) MJPEG=$(MJPEG) DIVX3=$(DIVX3) WMA=$(WMA) WMAPRO=$(WMAPRO) MP2=$(MP2) AC3=$(AC3) AAC=$(AAC) H264=$(H264) AVI_H264=$(AVI_H264) VC1=$(VC1) AVI_VC1=$(AVI_VC1) AVI_AAC=$(AVI_AAC) AVI_MOV=$(AVI_MOV) MULTI_WMV=$(MULTI_WMV) SMALL_FONTS=$(SMALL_FONTS) AUDIO=$(strip $(AUDIO))" \
+ 	 sh tools/release.sh
+ 
+ # Source archive of what is checked in (git archive), with its .sha256.
+@@ -439,7 +503,7 @@ install: $(PLAYERS)
+ install-multi: multi
+ 	install -d $(DESTDIR)$(BINDIR)
+ 	install -m 755 tinyvid tinyvid.sh $(DESTDIR)$(BINDIR)/
+-	cd $(DESTDIR)$(BINDIR) && for p in $(PLAYERS); do \
++	cd $(DESTDIR)$(BINDIR) && for p in $(MULTI_PLAYERS); do \
+ 	    rm -f $$p && $(LINK) tinyvid $$p; done
+ 
+ uninstall:
+diff --git a/README.md b/README.md
+index 144a8a6..83425a9 100644
+--- a/README.md
++++ b/README.md
+@@ -74,6 +74,10 @@ libxvid and libmp3lame, `-c:v libxvid -c:a libmp3lame` works as well.
+     make VC1=0              # wmvplay without WMV 7/8/9 and VC-1, ~230 KB less
+     make AVI_VC1=1          # aviplay with WMV and MS-MPEG4 v1/v2 AVI files too
+     make AVI_AAC=1          # aviplay with AAC sound in AVI files (as mp4play's)
++    make AVI_MOV=1          # aviplay with MP4 and QuickTime files too (as mp4play,
++                            # with the codecs aviplay has; AVI_AAC=1 AVI_H264=1 for the rest)
++    make MULTI_WMV=0        # tinyvid without wmvplay (ASF files) and the codecs only it has
++    make XVID_TRIM=0        # all of Xvid's decoder (see below), ~68 KB more
+     make AAC=0              # mp4play without AAC sound, ~24 KB less
+     make H264=0             # mp4play without H.264 (MPEG-4 ASP and MJPEG only), ~200 KB less
+     make XSHM=1             # MIT-SHM pictures (needs libXext), see below
+@@ -89,6 +93,11 @@ libxvid and libmp3lame, `-c:v libxvid -c:a libmp3lame` works as well.
+                             # tinyvid, tinyvid.sh, and links aviplay, mpegplay,
+                             # mp4play and wmvplay to tinyvid (LINK="ln -f": hard links)
+ 
++The players as they were before mp4play and wmvplay: aviplay for AVI and
++QuickTime, mpegplay, and tinyvid with both (smaller than they were then):
++
++    make H264=0 VC1=0 AAC=0 WMAPRO=0 AVI_MOV=1 MULTI_WMV=0 aviplay mpegplay multi
++
+ The two players in their own static binaries each carry their own copy of
+ the C library code, Xlib and the shared player; tinyvid holds both with one
+ copy of those (static glibc: 2.6 MB instead of 4.8 MB).
+@@ -105,10 +114,14 @@ libmpeg2 0.5.1 and liba52 0.8.0, unmodified) by this Makefile with the same comp
+ their `configure` scripts are not used (small `config.h` files in
+ `third_party/config/` take their place). Plain C, no assembly, so the same
+ tree builds for 32- and 64-bit. Unused code (the Xvid encoder, unused audio
+-paths) is dropped by `--gc-sections`.
+-
+-Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 384 KB, mp4play
+-564 KB, wmvplay 648 KB, mpegplay 208 KB, tinyvid 904 KB (about 16 KB less each with
++paths) is dropped by `--gc-sections`. Of Xvid's decoder, tinyvid leaves out
++the colour conversions other than to the X formats it draws in (BGRA,
++RGB565, RGB555) and the postprocessing it never asks for, about 68 KB:
++three of Xvid's files are compiled with those names mapped to stubs in
++`xvid_trim.c`, Xvid's files unchanged (`make XVID_TRIM=0`: all of it).
++
++Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 320 KB, mp4play
++500 KB, wmvplay 560 KB, mpegplay 208 KB, tinyvid 816 KB (about 16 KB less each with
+ `SMALL_FONTS=1`). Of mp4play, the H.264 decoder is about 200 KB; of wmvplay,
+ the WMV decoders about 250 KB (about 190 KB more in tinyvid, which shares
+ FFmpeg's common parts with H.264). The options
+diff --git a/aviplay.c b/aviplay.c
+index 9ba8396..02869d6 100644
+--- a/aviplay.c
++++ b/aviplay.c
+@@ -869,16 +869,21 @@ static int avi_setup(const char *path)
+ #endif
+ #endif
+ #ifndef WITH_H264
++#if !defined(NO_AVI) && !defined(TINYVID_MULTI)
++#define MOV_H264 "AVI_H264=1"           /* aviplay with AVI_MOV=1 */
++#else
++#define MOV_H264 "H264=1"
++#endif
+ #if defined(WITH_AAC) && !defined(NO_MOV)
+     /* built without H.264 (H264=0): MP4 films play their sound with a
+      * black picture */
+     if (avi.vcodec == VC_H264 && avi.mov)
+-        fprintf(stderr, "%s: H.264 video (%.4s) was not compiled in (make H264=1); "
++        fprintf(stderr, "%s: H.264 video (%.4s) was not compiled in (make " MOV_H264 "); "
+                 "sound only\n", path, (const char *)&avi.fourcc);
+     else
+ #endif
+     if (avi.vcodec == VC_H264) {
+-        fprintf(stderr, avi.mov ? "%s: H.264 video (%.4s) was not compiled in (make H264=1)\n"
++        fprintf(stderr, avi.mov ? "%s: H.264 video (%.4s) was not compiled in (make " MOV_H264 ")\n"
+                                 : "%s: H.264 video (%.4s) was not compiled in (make AVI_H264=1)\n",
+                 path, (const char *)&avi.fourcc);
+         return -1;
+@@ -2218,7 +2223,8 @@ const struct source aviplay_source = {
+ };
+ #endif
+ 
+-#ifndef NO_MOV
++#if !defined(NO_MOV) && (defined(TINYVID_MULTI) || defined(NO_AVI))
++/* (aviplay with AVI_MOV=1 reads these files too, as aviplay) */
+ static int mp4_probe(const uint8_t *b, int n, const char *path)
+ {
+     if (qt_is(b, n))
+diff --git a/dist/NOTICE b/dist/NOTICE
+index f70f5b9..fe98174 100644
+--- a/dist/NOTICE
++++ b/dist/NOTICE
+@@ -37,6 +37,11 @@ Xvid 1.3.7 (MPEG-4 ASP video decoder; aviplay, mp4play, wmvplay)
+     quarter-pel field prediction in P-VOPs, which Xvid left out; a stream
+     with B-VOPs stays so when repeated VOL headers say low_delay;
+     XVID_DEC_DROP (declared, never done) leaves B-VOPs undecoded.
++    Built without its colour conversions other than to BGRA, RGB565, RGB555
++    and YV12, and without its postprocessing: xvid.c, image/image.c and
++    decoder.c are compiled with those names mapped to stubs in tinyvid's
++    xvid_trim.c (make XVID_TRIM=0: all of it); its files are not changed
++    for this.
+ 
+ msmpeg4.c (DivX 3 / MS-MPEG4 v3 video decoder; aviplay, and wmvplay built
+ with VC1=0, unless built with DIVX3=0)
+@@ -76,13 +81,14 @@ built with AVI_VC1=1)
+     third_party/ffmpeg). GNU Lesser General Public License 2.1
+     or later (licenses/LGPL-2.1.txt).
+     Changed by tinyvid (2026, marked "tinyvid" in libavcodec/dsputil.c,
+-    dsputil.h, error_resilience.c, mpegvideo.c, options.c, h264.c and
+-    h264_direct.c, and config.h): built with TINYVID_H264 (and
++    dsputil.h, error_resilience.c, mpegvideo.c, h263dec.c, options.c, h264.c
++    and h264_direct.c, and config.h): built with TINYVID_H264 (and
+     TINYVID_VC1 for the WMV decoders, TINYVID_NO_H264 without H.264),
+     dsputil_init sets only the functions those decoders use (with the
+     H.263 loop filter for WMV2, which FFmpeg sets only with its H.263
+     codec), error concealment and the codec options are theirs only, and
+-    the debug drawing is left out, so the rest is not linked in; casts
++    the debug drawing, lowres decoding and MPEG-4's quarter-pel workaround
++    (its decoder is not built) are left out, so the rest is not linked in; casts
+     where newer compilers refuse a pointer type; tinyvid_h264_size() gives
+     H.264's picture size with all of the cropping.
+ 
+diff --git a/quicktime.c b/quicktime.c
+index 2281fe1..0896b1a 100644
+--- a/quicktime.c
++++ b/quicktime.c
+@@ -418,6 +418,7 @@ static void qt_sound(qtrak_t *t)
+         }
+         if (a)
+             n = qt_esds_dsi(a, (int)len, &dsi, &obj);
++        (void)n;                    /* (without AAC: only obj) */
+         if (obj == 0x6B || obj == 0x69)
+             tag = 0x0055;
+ #ifdef WITH_AAC
+@@ -714,6 +715,7 @@ static void qt_atoms(foff_t start, foff_t end, qtrak_t *t, int depth)
+ }
+ 
+ /* Is this the start of a QuickTime / MP4 file? (its first atom) */
++#if defined(TINYVID_MULTI) || defined(NO_AVI)      /* (mp4play's probe) */
+ static int qt_is(const uint8_t *b, int n)
+ {
+     static const char *const top[] = {
+@@ -727,6 +729,7 @@ static int qt_is(const uint8_t *b, int n)
+             return 1;
+     return 0;
+ }
++#endif
+ 
+ /* Read a QuickTime file's movie header: its tracks into avi. */
+ static int qt_open(const char *path)
+diff --git a/tests/run.sh b/tests/run.sh
+index 51ea6d1..4fdc9ee 100644
+--- a/tests/run.sh
++++ b/tests/run.sh
+@@ -1015,3 +1015,39 @@ echo "== tinyvid.sh: a file tinyvid can't play gets the ffmpeg command"
+ ln -sf ../../tinyvid tests/bin/tinyvid
+ PATH=$PWD/tests/bin:/usr/bin:/bin timeout 3 sh tinyvid.sh -t tests/clips/junk.txt || true
+ rm -rf tests/bin tinyvid tests/clips/mpeg_named.avi tests/clips/junk.txt
++
++echo "== make AVI_MOV=1: aviplay plays QuickTime and MP4 files too"
++make -s AVI_MOV=1 aviplay-sim
++for f in qt_ac3.mov qt_bframes.mov iso_mp4v_mp3.mp4; do
++    timeout 12 ./aviplay-sim $C/$f 2>tests/trace.txt || true
++    grep -v TRACE tests/trace.txt | grep -v SIM
++    python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0' || true
++done
++./aviplay-sim -n $C/h264_aac.mp4 || true          # (H.264 and AAC: AVI_H264=1 AVI_AAC=1)
++rm -f aviplay-sim
++echo "== make MULTI_WMV=0: tinyvid without wmvplay"
++make -s MULTI_WMV=0 multi
++./tinyvid -n $C/qt_ac3.mov tests/clips/asf/mp43_wma2.wmv || true
++ls -l tinyvid | awk '{ print "(" $5 " bytes)" }' > /dev/null
++rm -f tinyvid
++echo "== xvidcore: XVID_TRIM=1 against all of its decoder, each picture to BGRA, RGB565, RGB555, I420"
++make -s O=build-xvidfull XVID_TRIM=0 build-xvidfull/libxvidcore.a
++make -s build/libxvidcore.a
++for b in build build-xvidfull; do
++    cc -O2 -I./third_party/xvidcore/src -o tests/xviddump-$(basename $b) tests/xviddump.c $b/libxvidcore.a -lm -lpthread
++done
++[ -f $C/qpel_b.m4v ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=352x288:rate=25 -t 4 \
++    -c:v mpeg4 -qscale:v 5 -flags +qpel -bf 2 $C/qpel_b.m4v
++[ -f $C/interlaced.m4v ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=720x576:rate=25 -t 3 \
++    -c:v mpeg4 -qscale:v 5 -flags +ildct+ilme -top 1 -bf 1 $C/interlaced.m4v
++for f in xvid_mp3 divx_vbr dx50_pcm; do
++    [ -f $C/$f.m4v ] || ffmpeg -v error -y -i $C/$f.avi -c:v copy -f m4v $C/$f.m4v
++done
++for f in xvid_mp3 divx_vbr dx50_pcm qpel_b interlaced; do
++    for csp in BGRA:64 RGB565:2048 RGB555:1024 I420:2; do
++        a=$(tests/xviddump-build $C/$f.m4v ${csp#*:}); b=$(tests/xviddump-build-xvidfull $C/$f.m4v ${csp#*:})
++        [ "$a" = "$b" ] && r="the same" || r="DIFFERENT: $b"
++        echo "$f.m4v ${csp%:*}: $a, $r"
++    done
++done
++rm -rf build-xvidfull tests/xviddump-build tests/xviddump-build-xvidfull
+diff --git a/tests/xviddump.c b/tests/xviddump.c
+new file mode 100644
+index 0000000..c436104
+--- /dev/null
++++ b/tests/xviddump.c
+@@ -0,0 +1,126 @@
++/*
++ * Copyright (C) 2026 M. Glargaard, aka graybox
++ *
++ * This software is provided "as-is", without any express or implied
++ * warranty. In no event will the authors be held liable for any damages
++ * arising from the use of this software.
++ *
++ * Permission is granted to anyone to use this software for any purpose,
++ * including commercial applications, and to alter it and redistribute it
++ * freely, subject to the following restrictions:
++ *
++ * 1. The origin of this software must not be misrepresented; you must not
++ *    claim that you wrote the original software. If you use this software
++ *    in a product, an acknowledgment in the product documentation would
++ *    be appreciated but is not required.
++ *
++ * 2. Altered source versions must be plainly marked as such, and must not
++ *    be misrepresented as being the original software.
++ *
++ * 3. This notice may not be removed or altered from any source distribution.
++ */
++/*
++ * Test: decode an MPEG-4 stream (.m4v) with xvidcore into one picture
++ * format, and print a checksum of all the pictures; tests/run.sh compares
++ * that of xvidcore as tinyvid builds it (XVID_TRIM=1) with that of all of
++ * its decoder (XVID_TRIM=0).
++ *
++ *   tests/xviddump file.m4v csp      (csp: xvid.h's XVID_CSP_BGRA, ...)
++ */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <stdint.h>
++#include "xvid.h"
++
++#define STRIDE (1920 * 4)
++static uint8_t out[STRIDE * 1088];
++static uint32_t tab[256];
++
++static uint32_t crc32(uint32_t c, const uint8_t *p, size_t n)  /* (zlib's) */
++{
++    if (!tab[1]) {
++        uint32_t i, k, v;
++        for (i = 0; i < 256; i++) {
++            for (v = i, k = 0; k < 8; k++)
++                v = v & 1 ? (v >> 1) ^ 0xedb88320u : v >> 1;
++            tab[i] = v;
++        }
++    }
++    c = ~c;
++    while (n--)
++        c = tab[(c ^ *p++) & 255] ^ (c >> 8);
++    return ~c;
++}
++
++int main(int argc, char **argv)
++{
++    xvid_gbl_init_t gi;
++    xvid_dec_create_t dc;
++    xvid_dec_frame_t fr;
++    xvid_dec_stats_t st;
++    FILE *f;
++    uint8_t *buf, *p;
++    long n, left;
++    uint32_t crc = 0;
++    int csp, bpp, pictures = 0, w = 0, h = 0, y, guard;
++
++    if (argc != 3 || !(f = fopen(argv[1], "rb"))) {
++        fprintf(stderr, "usage: xviddump file.m4v csp\n");
++        return 2;
++    }
++    csp = atoi(argv[2]);
++    bpp = csp == XVID_CSP_BGRA ? 4 : csp == XVID_CSP_I420 ? 1 : 2;
++    fseek(f, 0, SEEK_END);
++    n = ftell(f);
++    rewind(f);
++    buf = calloc(1, (size_t)n + 64);
++    if (!buf || fread(buf, 1, (size_t)n, f) != (size_t)n)
++        return 1;
++    fclose(f);
++
++    memset(&gi, 0, sizeof(gi));
++    gi.version = XVID_VERSION;
++    xvid_global(NULL, XVID_GBL_INIT, &gi, NULL);
++    memset(&dc, 0, sizeof(dc));
++    dc.version = XVID_VERSION;
++    if (xvid_decore(NULL, XVID_DEC_CREATE, &dc, NULL) < 0)
++        return 1;
++
++    for (p = buf, left = n, guard = 0; guard < 1000000; guard++) {
++        int used;
++        memset(&fr, 0, sizeof(fr));
++        memset(&st, 0, sizeof(st));
++        fr.version = XVID_VERSION;
++        st.version = XVID_VERSION;
++        fr.general = XVID_LOWDELAY;
++        fr.bitstream = left > 0 ? p : NULL;
++        fr.length = left > 0 ? (int)left : -1;     /* -1: the last pictures */
++        fr.output.csp = csp;
++        fr.output.plane[0] = out;
++        fr.output.stride[0] = STRIDE;
++        used = xvid_decore(dc.handle, XVID_DEC_DECODE, &fr, &st);
++        if (st.type == XVID_TYPE_VOL) {
++            w = st.data.vol.width;
++            h = st.data.vol.height;
++        }
++        if (st.type > 0) {      /* the picture's rows (I420: and its chroma) */
++            pictures++;
++            for (y = 0; y < (bpp == 1 ? h * 3 / 2 : h) && y < 1088; y++)
++                crc = crc32(crc, out + (size_t)y * STRIDE, (size_t)w * (size_t)bpp);
++        }
++        if (left <= 0) {
++            if (st.type <= 0)
++                break;
++            continue;
++        }
++        if (used <= 0)
++            break;
++        p += used;
++        left -= used;
++    }
++    printf("%d pictures, crc %08x\n", pictures, (unsigned)crc);
++    xvid_decore(dc.handle, XVID_DEC_DESTROY, NULL, NULL);
++    free(buf);
++    return 0;
++}
+diff --git a/third_party/ffmpeg/libavcodec/dsputil.c b/third_party/ffmpeg/libavcodec/dsputil.c
+index 20c0cb8..b71b5b4 100644
+--- a/third_party/ffmpeg/libavcodec/dsputil.c
++++ b/third_party/ffmpeg/libavcodec/dsputil.c
+@@ -4210,7 +4210,6 @@ av_cold void dsputil_init(DSPContext* c, AVCodecContext *avctx)
+     tinyvid_qpel(put_h264_qpel, 0, 16);
+     tinyvid_qpel(put_h264_qpel, 1, 8);
+     tinyvid_qpel(put_h264_qpel, 2, 4);
+-    tinyvid_qpel(put_h264_qpel, 3, 2);
+     tinyvid_qpel(avg_h264_qpel, 0, 16);
+     tinyvid_qpel(avg_h264_qpel, 1, 8);
+     tinyvid_qpel(avg_h264_qpel, 2, 4);
+@@ -4221,7 +4220,9 @@ av_cold void dsputil_init(DSPContext* c, AVCodecContext *avctx)
+     c->avg_h264_chroma_pixels_tab[0]= avg_h264_chroma_mc8_c;
+     c->avg_h264_chroma_pixels_tab[1]= avg_h264_chroma_mc4_c;
+     c->avg_h264_chroma_pixels_tab[2]= avg_h264_chroma_mc2_c;
+-    for(i=0; i<64; i++){    /* (all 4 rows, as the loop at the end) */
++    /* (no 2x2 row: H.264's blocks are 4x4 and up; the 2-tap tables, FFmpeg's
++     * "fast" mode, which tinyvid never asks for, get the same three rows) */
++    for(i=0; i<48; i++){
+         c->put_2tap_qpel_pixels_tab[i>>4][i&15]= c->put_h264_qpel_pixels_tab[i>>4][i&15];
+         c->avg_2tap_qpel_pixels_tab[i>>4][i&15]= c->avg_h264_qpel_pixels_tab[i>>4][i&15];
+     }
+diff --git a/third_party/ffmpeg/libavcodec/h263dec.c b/third_party/ffmpeg/libavcodec/h263dec.c
+index c80cfcf..a64497b 100644
+--- a/third_party/ffmpeg/libavcodec/h263dec.c
++++ b/third_party/ffmpeg/libavcodec/h263dec.c
+@@ -523,6 +523,8 @@ retry:
+ #endif
+     }
+ 
++#ifndef TINYVID_H264    /* tinyvid: MPEG-4's (quarter_sample); its decoder is not
++                         * built here, and this kept 15 KB of MPEG-4 qpel code */
+     if(s->workaround_bugs& FF_BUG_STD_QPEL){
+         SET_QPEL_FUNC(qpel_pixels_tab[0][ 5], qpel16_mc11_old_c)
+         SET_QPEL_FUNC(qpel_pixels_tab[0][ 7], qpel16_mc31_old_c)
+@@ -538,6 +540,7 @@ retry:
+         SET_QPEL_FUNC(qpel_pixels_tab[1][13], qpel8_mc13_old_c)
+         SET_QPEL_FUNC(qpel_pixels_tab[1][15], qpel8_mc33_old_c)
+     }
++#endif
+ 
+     if(avctx->debug & FF_DEBUG_BUGS)
+         av_log(s->avctx, AV_LOG_DEBUG, "bugs: %X lavc_build:%d xvid_build:%d divx_version:%d divx_build:%d %s\n",
+diff --git a/third_party/ffmpeg/libavcodec/mpegvideo.c b/third_party/ffmpeg/libavcodec/mpegvideo.c
+index afc4359..0fb712e 100644
+--- a/third_party/ffmpeg/libavcodec/mpegvideo.c
++++ b/third_party/ffmpeg/libavcodec/mpegvideo.c
+@@ -2069,6 +2069,11 @@ skip_idct:
+ }
+ 
+ void MPV_decode_mb(MpegEncContext *s, DCTELEM block[12][64]){
++#ifdef TINYVID_H264
++    /* tinyvid: no lowres decoding (avctx->lowres stays 0), nor MPEG-1/2 */
++    MPV_decode_mb_internal(s, block, 0, 0);
++    return;
++#endif
+ #if !CONFIG_SMALL
+     if(s->out_format == FMT_MPEG1) {
+         if(s->avctx->lowres) MPV_decode_mb_internal(s, block, 1, 1);
+diff --git a/tinyvid.c b/tinyvid.c
+index 70db7dd..b2e63e5 100644
+--- a/tinyvid.c
++++ b/tinyvid.c
+@@ -42,7 +42,11 @@ extern const struct source aviplay_source, mpegplay_source, mp4play_source,
+                            wmvplay_source;
+ 
+ static const struct source *const all[] = { &aviplay_source, &mpegplay_source,
+-                                            &mp4play_source, &wmvplay_source };
++                                            &mp4play_source,
++#ifndef NO_ASF                              /* (make MULTI_WMV=0: none) */
++                                            &wmvplay_source,
++#endif
++};
+ #define NALL ((int)(sizeof(all) / sizeof(all[0])))
+ 
+ static const char *base_name(const char *path)
+diff --git a/video/player.c b/video/player.c
+index cb7544a..2054922 100644
+--- a/video/player.c
++++ b/video/player.c
+@@ -1484,7 +1484,7 @@ static struct {
+     int      pcm_len, pcm_pos;
+ } A;
+ 
+-static const int16_t silence[2 * 1024];
++static int16_t silence[2 * 1024];    /* (not const: .bss, no room in the file) */
+ static int16_t scaled[2 * 1024];
+ 
+ /* Volume as a gain in 1/32768: squared, so the steps sound even. */
+diff --git a/xvid_trim.c b/xvid_trim.c
+new file mode 100644
+index 0000000..59a6522
+--- /dev/null
++++ b/xvid_trim.c
+@@ -0,0 +1,63 @@
++/*
++ * Copyright (C) 2026 M. Glargaard, aka graybox
++ *
++ * This software is provided "as-is", without any express or implied
++ * warranty. In no event will the authors be held liable for any damages
++ * arising from the use of this software.
++ *
++ * Permission is granted to anyone to use this software for any purpose,
++ * including commercial applications, and to alter it and redistribute it
++ * freely, subject to the following restrictions:
++ *
++ * 1. The origin of this software must not be misrepresented; you must not
++ *    claim that you wrote the original software. If you use this software
++ *    in a product, an acknowledgment in the product documentation would
++ *    be appreciated but is not required.
++ *
++ * 2. Altered source versions must be plainly marked as such, and must not
++ *    be misrepresented as being the original software.
++ *
++ * 3. This notice may not be removed or altered from any source distribution.
++ */
++/*
++ * What xvidcore's decoder is linked with in place of the parts tinyvid
++ * never uses (see XVID_TRIM in the Makefile): xvid.c, image/image.c and
++ * decoder.c are compiled with their names mapped to these, so the real
++ * ones are not referenced and the linker leaves them out. xvidcore's
++ * files themselves are unchanged.
++ *
++ * - colour conversions other than to BGRA, RGB565 and RGB555 (the X
++ *   formats tinyvid draws in) and YV12/I420, and all conversions to YV12
++ *   (the encoder's): one function that does nothing, one pointer
++ * - postprocessing (deblocking, deringing, film effect, brightness):
++ *   tinyvid asks for none, so xvid never calls it
++ */
++#include <stdint.h>
++#include "portab.h"
++#include "global.h"
++#include "image/image.h"
++#include "image/colorspace.h"
++#include "image/postprocessing.h"
++
++void tinyvid_xvid_unused(uint8_t *x_ptr, int x_stride, uint8_t *y_src, uint8_t *v_src,
++                         uint8_t *u_src, int y_stride, int uv_stride, int width,
++                         int height, int vflip)
++{
++    (void)x_ptr; (void)x_stride; (void)y_src; (void)v_src; (void)u_src;
++    (void)y_stride; (void)uv_stride; (void)width; (void)height; (void)vflip;
++}
++
++packedFuncPtr tinyvid_xvid_unused_ptr;
++
++void tinyvid_xvid_init_postproc(XVID_POSTPROC *tbls)
++{
++    (void)tbls;
++}
++
++void tinyvid_xvid_postproc(XVID_POSTPROC *tbls, IMAGE *img, int edged_width,
++                           const MACROBLOCK *mbs, int mb_width, int mb_height, int mb_stride,
++                           int flags, int brightness, int frame_num, int bvop, int threads)
++{
++    (void)tbls; (void)img; (void)edged_width; (void)mbs; (void)mb_width; (void)mb_height;
++    (void)mb_stride; (void)flags; (void)brightness; (void)frame_num; (void)bvop; (void)threads;
++}
+-- 
+2.43.0
+
