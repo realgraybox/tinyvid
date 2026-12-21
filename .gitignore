@@ -10,6 +10,8 @@ tests/aacdump
 tests/h264dump
 /mp4play
 /mp4play-sim
+/wmvplay
+/wmvplay-sim
 tests/trace.txt
 tests/fakewm
 tests/wm.txt

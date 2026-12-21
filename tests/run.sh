@@ -640,18 +640,67 @@ python3 tests/analyse.py tests/trace.txt | grep '^seg [1-9]'
 echo "AddressSanitizer errors: $(grep -c 'ERROR: AddressSanitizer' tests/trace.txt)"
 rm -rf mpegplay-sim build-asan
 
-echo "== aviplay and mp4play: each says which player plays the other's files"
-make -s aviplay mp4play
+echo "== wmvplay: ASF files: frames as ffmpeg's packets, sound as its decoding, each picture at its time"
+make -s wmvplay-sim
+W=tests/clips/asf; mkdir -p $W
+WV="-f lavfi -i testsrc2=size=320x240:rate=25"; WS="-f lavfi -i sine=frequency=1000:sample_rate=44100:beep_factor=4"
+[ -f $W/mp43_wma2.wmv ] || ffmpeg -v error -y $WV $WS -t 12 -c:v msmpeg4 -q:v 4 -c:a wmav2 -b:a 128k $W/mp43_wma2.wmv
+[ -f $W/mp43_wma1_mono.wmv ] || ffmpeg -v error -y $WV -f lavfi -i sine=frequency=500:sample_rate=22050 -t 12 \
+    -c:v msmpeg4 -q:v 4 -c:a wmav1 -b:a 32k -ac 1 $W/mp43_wma1_mono.wmv
+[ -f $W/mp4s_mp3.asf ] || ffmpeg -v error -y $WV $WS -t 12 -c:v mpeg4 -vtag MP4S -bf 0 -q:v 4 \
+    -c:a libmp3lame -b:a 128k -f asf $W/mp4s_mp3.asf
+# frames dropped (as WMV encoders do): gaps in the times
+[ -f $W/mp43_dropped.wmv ] || ffmpeg -v error -y -f lavfi \
+    -i "testsrc2=size=320x240:rate=25,select='not(between(mod(n\\,50)\\,20\\,24))'" $WS -t 12 \
+    -fps_mode vfr -c:v msmpeg4 -q:v 4 -c:a wmav2 $W/mp43_dropped.wmv
+for f in mp43_wma2.wmv mp43_wma1_mono.wmv mp4s_mp3.asf mp43_dropped.wmv; do
+    echo "== $f"
+    rm -f tests/dump.raw
+    SIM_DUMP=tests/dump.raw timeout 15 ./wmvplay-sim $W/$f 2>tests/trace.txt || true
+    grep -v TRACE tests/trace.txt | grep -v SIM
+    python3 tests/chunkcheck.py tests/trace.txt $W/$f
+    python3 tests/ptscheck.py tests/trace.txt $W/$f
+    python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
+    # sound: from the first picture's time (0.04 s) on, against ffmpeg's;
+    # MP3: its first two frames differ (the decoders start differently)
+    ffmpeg -v error -y -i $W/$f -vn -f s16le tests/ref.raw
+    python3 - $W/$f <<'EOF2'
+import array, math, subprocess, sys
+f = sys.argv[1]
+rate = int(subprocess.check_output(['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries',
+       'stream=sample_rate', '-of', 'csv=p=0', f]).decode())
+a = array.array('h', open('tests/dump.raw', 'rb').read())[0::2]
+b = array.array('h', open('tests/ref.raw', 'rb').read())
+off = round(0.04 * rate) + (3 if f.endswith('.asf') else 0)
+skip = 2304 if f.endswith('.asf') else 0
+n = min(len(a), len(b) - off) - skip
+y = b[off + skip:off + skip + n]; x = a[skip:skip + n]
+s = sum(v * v for v in y) / n; e = sum((p - q) ** 2 for p, q in zip(x, y)) / n
+print('sound: %d samples, SNR %.0f dB' % (n, 10 * math.log10(s / max(e, 1e-6))))
+EOF2
+done
+for o in "-s 3.3" "-s 7.9"; do
+    echo "== mp43_dropped.wmv $o"
+    timeout 6 ./wmvplay-sim $o $W/mp43_dropped.wmv 2>tests/trace.txt || true
+    python3 tests/ptscheck.py tests/trace.txt $W/mp43_dropped.wmv
+    python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
+done
+rm -f tests/dump.raw tests/ref.raw wmvplay-sim
+
+echo "== aviplay, mp4play, wmvplay: each says which player plays the others' files"
+make -s aviplay mp4play wmvplay
 ./aviplay -n $C/h264_film.mp4 || true
 ./mp4play -n $C/dx50_pcm.avi || true
+./mp4play -n tests/clips/asf/mp43_wma2.wmv || true
+./wmvplay -n $C/dx50_pcm.avi || true
 echo "== tinyvid (all players in one program): a mixed list, and tinyvid.sh -t"
 make -s multi
 cp $M/vcd.mpg tests/clips/mpeg_named.avi
 printf 'not a film\n' > tests/clips/junk.txt
 ./tinyvid -n $C/dx50_pcm.avi tests/clips/mpeg_named.avi tests/clips/junk.txt $M/dvd_ac3.mpg \
-    $M/cif.m1v $C/h264_film.mp4 $C/ac3.avi 2>tests/trace.txt &
+    $M/cif.m1v $C/h264_film.mp4 tests/clips/asf/mp43_wma2.wmv $C/ac3.avi 2>tests/trace.txt &
 PLAYER=$!
-for i in 1 2 3 4 5; do sleep 1.5; tests/xkey key n; done; sleep 1.5; tests/xkey key q
+for i in 1 2 3 4 5 6; do sleep 1.5; tests/xkey key n; done; sleep 1.5; tests/xkey key q
 wait $PLAYER || true
 cat tests/trace.txt
 mkdir -p tests/bin

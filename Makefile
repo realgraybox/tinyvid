@@ -4,25 +4,26 @@
 #             AC3, WMA, PCM, u-law/A-law, IMA/MS ADPCM
 #   mp4play   MP4 and QuickTime (.mp4, .m4v, .mov): H.264, Xvid/DivX, MJPEG;
 #             AAC, MP3, MP2, AC3, PCM, u-law/A-law, IMA4
+#   wmvplay   ASF (.wmv, .asf): MS-MPEG4 v3, MPEG-4 ASP; WMA, MP3, PCM
 #   mpegplay  MPEG-1/2 program streams (.mpg, .vob, VCD .dat) and video
 #             streams (.m1v, .m2v); MP2, AC3, LPCM
 #
-#   make                      the three players, native build (dynamic,
+#   make                      the four players, native build (dynamic,
 #                             unless the toolchain is i386/uclibc: static)
-#   make aviplay | mp4play | mpegplay   one of them
+#   make aviplay | mp4play | wmvplay | mpegplay   one of them
 #   make multi                tinyvid: all players in one program, which
 #                             picks the player per file (smaller in static
 #                             builds: one copy of libc, Xlib, the player and
 #                             each decoder)
-#   make install-multi        tinyvid, plus links aviplay, mp4play, mpegplay
+#   make install-multi        tinyvid, plus links aviplay, mp4play, wmvplay, mpegplay
 #                             (LINK="ln -f" for hard links)
 #   make STATIC=1             static build
 #   make CC=i386-linux-uclibc-gcc
 #
 # What each player decodes (tinyvid: all that any of them has):
 #   make MJPEG=1              aviplay, mp4play: Motion-JPEG (stb_image, ~+30 KB)
-#   make DIVX3=0              aviplay: no DivX 3 / MS-MPEG4 v3 video
-#   make WMA=0                aviplay: no WMA (Windows Media Audio v1/v2) sound
+#   make DIVX3=0              aviplay, wmvplay: no DivX 3 / MS-MPEG4 v3 video
+#   make WMA=0                aviplay, wmvplay: no WMA (Windows Media Audio v1/v2) sound
 #   make AVI_H264=1           aviplay: H.264 AVI files too (FFmpeg, ~200 KB)
 #   make MP2=1                aviplay, mp4play: also MPEG-1/2 Layer I/II sound
 #                             (mpegplay always has it)
@@ -53,7 +54,7 @@ PREFIX  ?= /usr/local
 BINDIR  ?= $(PREFIX)/bin
 LINK    ?= ln -sf
 
-PLAYERS  = aviplay mpegplay mp4play
+PLAYERS  = aviplay mpegplay mp4play wmvplay
 O        = build
 VERSION := $(shell cat VERSION)
 
@@ -119,18 +120,24 @@ endif
 ifneq ($(AC3),1)
     CPPFLAGS += -DNO_AC3
 endif
-# aviplay.c is aviplay (AVI files) and mp4play (MP4, QuickTime), each with
-# its own codecs (_DEFS, _CODECS); tinyvid has both, and all the codecs
+# aviplay.c is aviplay (AVI files), mp4play (MP4, QuickTime) and wmvplay
+# (ASF), each with its own codecs (_DEFS, _CODECS); tinyvid has all three,
+# and all the codecs
 H264_OBJS  = $(O)/h264dec.o $(O)/libm_compat.o $(FF_LIB)
-AVI_DEFS   = -DNO_MOV
-MP4_DEFS   = -DNO_AVI
+AVI_DEFS   = -DNO_MOV -DNO_ASF
+MP4_DEFS   = -DNO_AVI -DNO_ASF
+WMV_DEFS   = -DNO_AVI -DNO_MOV
 ifeq ($(DIVX3),1)
     AVI_DEFS += -DWITH_DIVX3
     AVI_CODECS += $(O)/msmpeg4.o
+    WMV_DEFS += -DWITH_DIVX3
+    WMV_CODECS += $(O)/msmpeg4.o
 endif
 ifeq ($(WMA),1)
     AVI_DEFS += -DWITH_WMA
     AVI_CODECS += $(O)/wmadec.o
+    WMV_DEFS += -DWITH_WMA
+    WMV_CODECS += $(O)/wmadec.o
 endif
 ifeq ($(AVI_H264),1)
     AVI_DEFS += -DWITH_H264
@@ -144,8 +151,8 @@ ifeq ($(H264),1)
     MP4_DEFS += -DWITH_H264
     MP4_CODECS += $(H264_OBJS)
 endif
-MULTI_DEFS   = $(sort $(filter -DWITH_%,$(AVI_DEFS) $(MP4_DEFS)))
-MULTI_CODECS = $(sort $(AVI_CODECS) $(MP4_CODECS))
+MULTI_DEFS   = $(sort $(filter -DWITH_%,$(AVI_DEFS) $(MP4_DEFS) $(WMV_DEFS)))
+MULTI_CODECS = $(sort $(AVI_CODECS) $(MP4_CODECS) $(WMV_CODECS))
 ifeq ($(SMALL_FONTS),1)
     CPPFLAGS += -DSMALL_FONTS
 endif
@@ -236,6 +243,13 @@ mp4play: $(O)/mp4play.o $(MP4_CODECS) $(PLAYER_OBJS) $(XVID_LIB) $(AVI_A52) $(CO
 $(O)/mp4play.o: aviplay.c quicktime.c aacdec.h h264dec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(AVI_INC) $(MP4_DEFS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
+# wmvplay: aviplay.c for ASF files
+wmvplay: $(O)/wmvplay.o $(WMV_CODECS) $(PLAYER_OBJS) $(XVID_LIB) $(AVI_A52) $(CONFIG_STAMP)
+	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $(LINKED) $(LDLIBS)
+
+$(O)/wmvplay.o: aviplay.c asf.c msmpeg4.h wmadec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
+	$(CC) $(CPPFLAGS) $(AVI_INC) $(WMV_DEFS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
+
 # (FFmpeg's public headers only: not its internal config)
 $(O)/h264dec.o: h264dec.c h264dec.h video/player.h $(CONFIG_STAMP) | $(O)
 	$(CC) $(BASE) $(CFLAGS) $(WARN) -std=c99 -I./third_party/config/ffmpeg -I./$(FF_DIR) -I./video -c -o $@ $<
@@ -292,7 +306,7 @@ tinyvid: $(O)/tinyvid.o $(O)/multi/aviplay.o $(MULTI_CODECS) $(O)/multi/mpegplay
 $(O)/tinyvid.o: tinyvid.c video/player.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
-$(O)/multi/aviplay.o: aviplay.c quicktime.c msmpeg4.h wmadec.h aacdec.h h264dec.h video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP)
+$(O)/multi/aviplay.o: aviplay.c quicktime.c asf.c msmpeg4.h wmadec.h aacdec.h h264dec.h video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(AVI_INC) -DTINYVID_MULTI $(MULTI_DEFS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
@@ -341,7 +355,7 @@ size: $(PLAYERS)
 	@ls -l $(PLAYERS)
 
 clean:
-	rm -rf $(O) $(PLAYERS) tinyvid aviplay-sim mpegplay-sim mp4play-sim
+	rm -rf $(O) $(PLAYERS) tinyvid aviplay-sim mpegplay-sim mp4play-sim wmvplay-sim
 
 # Binary release of this build: tinyvid-VERSION-linux-ARCH-LIBC-LINKAGE.tar.gz
 # and its .sha256, in the top directory. Build from a clean tree at the
@@ -381,6 +395,10 @@ aviplay-sim: aviplay.c video/player.c video/player.h tests/audio_sim.c $(AVI_COD
 mp4play-sim: aviplay.c quicktime.c h264dec.h video/player.c video/player.h tests/audio_sim.c $(MP4_CODECS) $(XVID_LIB) $(AVI_A52)
 	$(CC) $(CPPFLAGS) $(AVI_INC) $(MP4_DEFS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DTINYVID_TRACE -o $@ \
 		aviplay.c video/player.c tests/audio_sim.c $(MP4_CODECS) $(XVID_LIB) $(AVI_A52) $(LDBASE) $(LDFLAGS) $(LDLIBS)
+
+wmvplay-sim: aviplay.c asf.c video/player.c video/player.h tests/audio_sim.c $(WMV_CODECS) $(XVID_LIB) $(AVI_A52)
+	$(CC) $(CPPFLAGS) $(AVI_INC) $(WMV_DEFS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DTINYVID_TRACE -o $@ \
+		aviplay.c video/player.c tests/audio_sim.c $(WMV_CODECS) $(XVID_LIB) $(AVI_A52) $(LDBASE) $(LDFLAGS) $(LDLIBS)
 
 mpegplay-sim: mpegplay.c video/player.c video/player.h tests/audio_sim.c $(MPEG2_LIB) $(A52_LIB)
 	$(CC) $(CPPFLAGS) $(MPEG_INC) $(BASE) $(CFLAGS) $(WARN) -std=c99 -DTINYVID_TRACE -o $@ \

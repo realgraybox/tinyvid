@@ -23,25 +23,26 @@
  * tinyvid - all tinyvid players in one program (make multi).
  *
  *   aviplay file.avi ...      (tinyvid run through a link of that name;
- *                             mpegplay, mp4play the same)
+ *                             mpegplay, mp4play, wmvplay the same)
  *   tinyvid aviplay file ...  that player
- *   tinyvid file ...          each file with the player for it, AVI, MP4
- *                             and MPEG files mixed in one window
+ *   tinyvid file ...          each file with the player for it, AVI, MP4,
+ *                             ASF and MPEG files mixed in one window
  *
  * Each file's first bytes tell which player (its name's extension only if
  * they don't). The options are the same for all: tinyvid -f film.mpg.
  *
- * aviplay.c (aviplay and mp4play: both containers here) and mpegplay.c are
+ * aviplay.c (aviplay, mp4play, wmvplay: all three containers here) and mpegplay.c are
  * compiled with TINYVID_MULTI: no main() of their own, and their sources
  * are visible here.
  */
 #include <string.h>
 #include "player.h"
 
-extern const struct source aviplay_source, mpegplay_source, mp4play_source;
+extern const struct source aviplay_source, mpegplay_source, mp4play_source,
+                           wmvplay_source;
 
 static const struct source *const all[] = { &aviplay_source, &mpegplay_source,
-                                            &mp4play_source };
+                                            &mp4play_source, &wmvplay_source };
 #define NALL ((int)(sizeof(all) / sizeof(all[0])))
 
 static const char *base_name(const char *path)

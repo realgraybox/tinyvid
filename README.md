@@ -16,10 +16,13 @@ static binaries as well as with a current glibc.
     mp4play     MP4 and QuickTime (.mp4, .m4v, .mov): H.264, MPEG-4 ASP,
                 Motion-JPEG; AAC, MP3, AC3, PCM, u-law/A-law, Apple IMA4
                 sound
+    wmvplay     ASF / Windows Media (.wmv, .asf): DivX 3 / MS-MPEG4 v3,
+                MPEG-4 ASP; WMA v1/v2, MP3, PCM sound (WMV3 and WMA Pro
+                not yet)
     mpegplay    MPEG program streams: .mpg, .vob, VCD .dat with MPEG-1 or
                 MPEG-2 video; MPEG audio, AC3 and LPCM sound; MPEG-1/2
                 video streams (.m1v, .m2v)
-    tinyvid     optional: all three in one program, which picks the
+    tinyvid     optional: all of them in one program, which picks the
                 player for each file
     tinyvid.sh  plays any video file with the best player found
 
@@ -34,6 +37,7 @@ files in a row.
 |---|---|---|---|
 | aviplay | AVI (OpenDML too) with MPEG-4 ASP, DivX 3 or MJPEG video | xvidcore, msmpeg4.c, minimp3, liba52, wmadec.c, stb_image | done |
 | mp4play | MP4 and QuickTime with H.264, MPEG-4 ASP or MJPEG video | FFmpeg 0.6.7's H.264 decoder, xvidcore, aacdec.c, minimp3, liba52, stb_image | done |
+| wmvplay | ASF (.wmv, .asf) with MS-MPEG4 v3 or MPEG-4 ASP video | msmpeg4.c, xvidcore, wmadec.c, minimp3 | MS-MPEG4/WMA done; WMV3 (VC-1) and WMA Pro next |
 | mpegplay | MPEG-1/2 program streams (.mpg, .vob, .dat), video streams (.m1v, .m2v) | libmpeg2, liba52, minimp3 | done |
 
 Together they cover most video files short of the newest: AVI films of
@@ -74,12 +78,12 @@ libxvid and libmp3lame, `-c:v libxvid -c:a libmp3lame` works as well.
     make DEBUG=1
     make sizes              # what each library/object adds to each player
     make release            # binary release archive of this build (RELEASING.md)
-    make install PREFIX=/usr/local      # aviplay, mp4play, mpegplay, tinyvid.sh
+    make install PREFIX=/usr/local      # aviplay, mp4play, wmvplay, mpegplay, tinyvid.sh
 
     make multi              # tinyvid: all players in one program
     make install-multi PREFIX=/usr/local
-                            # tinyvid, tinyvid.sh, and links aviplay, mpegplay
-                            # and mp4play to tinyvid (LINK="ln -f": hard links)
+                            # tinyvid, tinyvid.sh, and links aviplay, mpegplay,
+                            # mp4play and wmvplay to tinyvid (LINK="ln -f": hard links)
 
 The two players in their own static binaries each carry their own copy of
 the C library code, Xlib and the shared player; tinyvid holds both with one
@@ -100,7 +104,7 @@ tree builds for 32- and 64-bit. Unused code (the Xvid encoder, unused audio
 paths) is dropped by `--gc-sections`.
 
 Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 384 KB, mp4play
-564 KB, mpegplay 208 KB, tinyvid 685 KB (about 16 KB less each with
+564 KB, wmvplay 384 KB, mpegplay 208 KB, tinyvid 693 KB (about 16 KB less each with
 `SMALL_FONTS=1`). Of mp4play, the H.264 decoder is about 200 KB. The options
 say what each player has; tinyvid has all that any of them has, with each
 decoder once. `make sizes`
@@ -112,6 +116,7 @@ the bytes of your own build come from.
     aviplay  [-f] [-m] [-n] [-b sound] [-s seconds] [-v volume] file.avi ...
     mpegplay [-f] [-m] [-n] [-b sound] [-s seconds] [-v volume] file.mpg ...
     mp4play  [-f] [-m] [-n] [-b sound] [-s seconds] [-v volume] file.mp4 ...
+    wmvplay  [-f] [-m] [-n] [-b sound] [-s seconds] [-v volume] file.wmv ...
     tinyvid  [-f] [-m] [-n] [-b sound] [-s seconds] [-v volume] file ...
     tinyvid.sh [-t] file ...
 
@@ -275,6 +280,23 @@ Not supported: 10-bit and 4:2:2/4:4:4 H.264 (`Hi10P`, `Hi422`), HEVC/H.265
 
     ffmpeg -i in.mkv -c:v libx264 -crf 20 -pix_fmt yuv420p -c:a aac out.mp4
 
+## wmvplay
+
+ASF files (.wmv, .asf) as Windows Media Player and its encoders wrote them.
+
+| | |
+|---|---|
+| Video | DivX 3 / MS-MPEG4 v3 (`MP43`, `DIV3`), MPEG-4 ASP (`MP4S`, `M4S2`, `XVID`, `DX50`) |
+| Sound | WMA v1/v2 (`0x160`, `0x161`), MP3, PCM, u-law/A-law, IMA/MS ADPCM |
+| Not yet | WMV3 / VC-1 (most WMV 9 files), WMV1/WMV2, WMA Pro and Lossless, DRM-protected files |
+
+Each frame is shown at its own time in the file, so files with dropped
+frames (as WMV encoders write them when the picture stands still) keep
+picture and sound together. wmvplay reads the whole file once when it opens
+it (ASF files have no index it can trust): about 4 s for a 7 GB file from a
+warm disk cache, 7 s cold. A file wmvplay can't play is named on the
+console with what it holds.
+
 ## mpegplay
 
 | | |
@@ -387,6 +409,9 @@ sound and the H.264 decoder's pictures are compared with ffmpeg's
 (`tests/aacdump.c`, `tests/h264dump.c`), and mp4play's trace says which
 picture it showed when, so each one is checked to be the frame of its
 time, through jumps, frame steps and a machine too slow for the film.
+For ASF files, each frame wmvplay reads is checked against ffmpeg's packet
+(`tests/chunkcheck.py`) and each picture's time against the file's
+(`tests/ptscheck.py`), dropped frames and jumps included.
 `BIG=1 sh tests/run.sh`
 also makes a 2.7 GB OpenDML file and
 plays it from its later parts. `tests/fakewm.c` is just enough of a window
@@ -394,8 +419,8 @@ manager to test EWMH fullscreen.
 
 ## Layout
 
-    aviplay.c     aviplay and mp4play: AVI reading (OpenDML indexes) and
-                  the decoding, timing and jumps both players share
+    aviplay.c     aviplay, mp4play and wmvplay: AVI reading (OpenDML
+                  indexes) and the decoding, timing and jumps they share
     msmpeg4.c     DivX 3 (MS-MPEG4 v3) video decoder, a port of FFmpeg's,
                   LGPL-2.1+; msmpeg4tab.h: its code tables, made from
                   FFmpeg's by tools/gen_msmpeg4tab.py
@@ -408,6 +433,8 @@ manager to test EWMH fullscreen.
     libm_compat.c lrintf and llrint for an older uClibc (FFmpeg uses them)
     quicktime.c   QuickTime / MP4 movie headers into the chunk lists
                   aviplay.c plays (mp4play; included by aviplay.c)
+    asf.c         ASF headers and data packets into the chunk lists
+                  (wmvplay; included by aviplay.c)
     mpegplay.c    MPEG program stream and video stream reading and
                   decoding (libmpeg2, liba52, MPEG audio, LPCM)
     tinyvid.c     main() of tinyvid: all players in one program

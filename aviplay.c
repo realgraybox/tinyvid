@@ -164,6 +164,10 @@ typedef struct {
     chunk_t *c;
     int n, cap;
     uint32_t max;       /* largest chunk */
+    /* ASF: a chunk is pieces in the file, from fpos/flen[c->pos] on */
+    foff_t *fpos;
+    uint32_t *flen;
+    int nf, fcap;
 } clist_t;
 
 #define MAX_PARTS 64                /* RIFF parts: 1 GB each, so 64 GB */
@@ -198,7 +202,9 @@ static struct {
     int mov;                        /* a QuickTime file */
     int bottom_first;               /* interlaced MJPEG: the first field is the bottom one */
     int v_delay;                    /* frames before the first shown (edit list) */
-    int32_t *v_disp;                /* MP4 with B-frames: each sample's frame shown */
+    int32_t *v_disp;                /* MP4 with B-frames, ASF: each sample's frame shown */
+    int v_ordered;                  /* ASF: the frames are in display order */
+    int asf;                        /* an ASF file */
     uint8_t *v_extra;               /* MPEG-4 stream headers kept apart */
     int v_extra_len;
     int a_pcm;                      /* PCM_BE16, PCM_S8 */
@@ -562,6 +568,9 @@ static void avi_find_chunks(void)
 #ifndef NO_MOV
 #include "quicktime.c"
 #endif
+#ifndef NO_ASF
+#include "asf.c"
+#endif
 
 static void avi_close(void)
 {
@@ -569,25 +578,134 @@ static void avi_close(void)
         fclose(avi.f);
     free(avi.v.c);
     free(avi.a.c);
+    free(avi.v.fpos);
+    free(avi.v.flen);
+    free(avi.a.fpos);
+    free(avi.a.flen);
+#ifndef NO_ASF
+    free(ASF.ds_buf);
+    ASF.ds_buf = NULL;
+#endif
     free(avi.a_start);
     free(avi.v_extra);
     free(avi.v_disp);
     memset(&avi, 0, sizeof(avi));
 }
 
+#ifdef TINYVID_TRACE
+/* tests: CRC-32 (as zlib's) of n bytes, to compare with ffmpeg's */
+static uint32_t trace_crc(uint32_t crc, const uint8_t *b, size_t n)
+{
+    static uint32_t tab[256];
+    size_t k;
+    if (!tab[1]) {
+        uint32_t x, c;
+        int j;
+        for (x = 0; x < 256; x++) {
+            for (c = x, j = 0; j < 8; j++)
+                c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            tab[x] = c;
+        }
+    }
+    crc ^= 0xFFFFFFFFu;
+    for (k = 0; k < n; k++)
+        crc = tab[(crc ^ b[k]) & 255] ^ (crc >> 8);
+    return crc ^ 0xFFFFFFFFu;
+}
+#endif
+
+/* Chunk i of list l into dst (its size bytes): from its place in the
+ * file, or (ASF) from its pieces. 0, or -1 if it can't be read. */
+static int chunk_read(const clist_t *l, int i, uint8_t *dst)
+{
+    const chunk_t *c = &l->c[i];
+    uint32_t done = 0;
+    int f;
+
+    if (!l->fpos)
+        return seek_to(avi.f, c->pos) == 0 &&
+               fread(dst, 1, c->size, avi.f) == c->size ? 0 : -1;
+    for (f = (int)c->pos; done < c->size && f < l->nf; f++) {
+        uint32_t n = l->flen[f] < c->size - done ? l->flen[f] : c->size - done;
+        if (seek_to(avi.f, l->fpos[f]) != 0 || fread(dst + done, 1, n, avi.f) != n)
+            return -1;
+        done += n;
+    }
+    return done == c->size ? 0 : -1;
+}
+
+/* The time video chunk i is shown at: from the frames' own times (ASF:
+ * frames in display order, with gaps where frames were dropped), else
+ * counted (the first after the edit list's delay) */
+static double frame_time(int i)
+{
+    if (avi.v_ordered && avi.v_disp && avi.v.n) {
+        if (i >= avi.v.n)
+            return (avi.v_disp[avi.v.n - 1] + 1 + (i - avi.v.n)) / avi.fps;
+        return avi.v_disp[i < 0 ? 0 : i] / avi.fps;
+    }
+    return (i - avi.v_delay) / avi.fps;
+}
+
+/* The video chunk shown at time t (the last one starting at or before;
+ * before the first one, a number below 0, as counting gives) */
+static int frame_at(double t)
+{
+    if (avi.v_ordered && avi.v_disp && avi.v.n) {
+        double f = t * avi.fps + 1e-6;
+        int lo = 0, hi = avi.v.n - 1;
+        if (f < avi.v_disp[0])
+            return (int)(f < 0 ? f - 1 : f) - avi.v_disp[0] - 1;
+        while (lo < hi) {
+            int mid = (lo + hi + 1) / 2;
+            if (avi.v_disp[mid] <= f) lo = mid;
+            else hi = mid - 1;
+        }
+        return lo;
+    }
+    return (int)(t * avi.fps + 1e-6) + avi.v_delay;
+}
+
 static int avi_setup(const char *path);
 
-/* NO_AVI (mp4play): the AVI reading below is left out by the compiler */
+/* NO_AVI (mp4play, wmvplay): the AVI reading below is left out by the
+ * compiler */
 #ifdef NO_AVI
 #define AVI_FILES 0
 #else
 #define AVI_FILES 1
 #endif
 
+/* What files this player plays, for its message on others */
+#if !defined(NO_AVI) && !defined(NO_MOV) && !defined(NO_ASF)
+#define FILES_PLAYED "an AVI, MP4, QuickTime or ASF"
+#elif !defined(NO_AVI)
+#define FILES_PLAYED "an AVI"
+#elif !defined(NO_MOV)
+#define FILES_PLAYED "an MP4 or QuickTime"
+#else
+#define FILES_PLAYED "an ASF (WMV)"
+#endif
+
+/* An MP4 / QuickTime file's start: one of its top-level atoms */
+static int mp4_head(const uint8_t *h)
+{
+    return !memcmp(h + 4, "ftyp", 4) || !memcmp(h + 4, "moov", 4) ||
+           !memcmp(h + 4, "mdat", 4) || !memcmp(h + 4, "wide", 4);
+}
+
+/* An ASF file's start: its header object's GUID */
+static int asf_head(const uint8_t *h)
+{
+    static const uint8_t g[16] = { 0x30,0x26,0xB2,0x75,0x8E,0x66,0xCF,0x11,
+                                   0xA6,0xD9,0x00,0xAA,0x00,0x62,0xCE,0x6C };
+    return !memcmp(h, g, 16);
+}
+
 static int avi_open(const char *path)
 {
     FILE *f;
-    uint8_t h[12];
+    uint8_t h[16];
     foff_t riff_end, at;
 
     avi_close();
@@ -603,20 +721,26 @@ static int avi_open(const char *path)
     avi.file_size = fpos_of(f);
     seek_to(f, 0);
 
-    if (fread(h, 1, 12, f) != 12 || rd32(h) != FCC('R','I','F','F') ||
+    memset(h, 0, sizeof(h));
+    if (fread(h, 1, 16, f) < 12 || rd32(h) != FCC('R','I','F','F') ||
         rd32(h + 8) != FCC('A','V','I',' ')) {
+        if (mp4_head(h)) {
 #ifndef NO_MOV
-        if (qt_is(h, 12))
             return qt_open(path) < 0 ? -1 : avi_setup(path);
-        fprintf(stderr, AVI_FILES ? "%s: not an AVI, MP4 or QuickTime file\n"
-                                  : "%s: not an MP4 or QuickTime file\n", path);
 #else
-        if (!memcmp(h + 4, "ftyp", 4) || !memcmp(h + 4, "moov", 4) ||
-            !memcmp(h + 4, "mdat", 4) || !memcmp(h + 4, "wide", 4))
             fprintf(stderr, "%s: an MP4 or QuickTime file: mp4play plays it\n", path);
-        else
-            fprintf(stderr, "%s: not an AVI file\n", path);
+            return -1;
 #endif
+        }
+        if (asf_head(h)) {
+#ifndef NO_ASF
+            return asf_open(path) < 0 ? -1 : avi_setup(path);
+#else
+            fprintf(stderr, "%s: an ASF (WMV) file: wmvplay plays it\n", path);
+            return -1;
+#endif
+        }
+        fprintf(stderr, "%s: not " FILES_PLAYED " file\n", path);
         return -1;
     }
     if (!AVI_FILES) {
@@ -626,6 +750,7 @@ static int avi_open(const char *path)
     riff_end = 8 + (foff_t)rd32(h + 4);
     if (riff_end > avi.file_size)
         riff_end = avi.file_size;
+    seek_to(f, 12);                 /* the chunks: after 'RIFF' size 'AVI ' */
 
     for (;;) {
         while (fpos_of(f) + 8 <= riff_end && fread(h, 1, 8, f) == 8) {
@@ -702,7 +827,7 @@ static int avi_setup(const char *path)
         return -1;
     }
 #endif
-    if (avi.vcodec == VC_OTHER || (avi.vcodec == VC_NONE && avi.mov)) {
+    if (avi.vcodec == VC_OTHER || (avi.vcodec == VC_NONE && (avi.mov || avi.asf))) {
         fprintf(stderr, "%s: video codec '%.4s' is not supported\n",
                 path, (const char *)&avi.fourcc);
         return -1;
@@ -778,7 +903,7 @@ static int avi_setup(const char *path)
         }
     }
 
-    if (AVI_FILES && !avi.mov)
+    if (AVI_FILES && !avi.mov && !avi.asf)
         avi_find_chunks();
     else if (avi.astream < 0)
         avi.a.n = 0;                    /* sound not played */
@@ -1154,20 +1279,11 @@ static int h264_frame(int i, const uint8_t *bs, int len)
     h264_to_rgb(&p, VF.buf, VF.stride, VF.format);
 #ifdef TINYVID_TRACE
     {   /* tests: which picture is shown as which frame (its luma's CRC-32) */
-        static uint32_t tab[256];
-        uint32_t crc = 0xFFFFFFFFu;
-        int x, y, k;
-        if (!tab[1])
-            for (x = 0; x < 256; x++) {
-                uint32_t c = (uint32_t)x;
-                for (k = 0; k < 8; k++)
-                    c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-                tab[x] = c;
-            }
+        uint32_t crc = 0;
+        int y;
         for (y = 0; y < p.height; y++)
-            for (x = 0; x < p.width; x++)
-                crc = tab[(crc ^ p.y[(size_t)y * p.ystride + x]) & 255] ^ (crc >> 8);
-        fprintf(stderr, "TRACE h264 frame %d luma %08x\n", f, (unsigned)(crc ^ 0xFFFFFFFFu));
+            crc = trace_crc(crc, p.y + (size_t)y * p.ystride, (size_t)p.width);
+        fprintf(stderr, "TRACE h264 frame %d luma %08x\n", f, (unsigned)crc);
     }
 #endif
     return 1;
@@ -1195,10 +1311,14 @@ static int video_decode(int i)
         return 1;
     }
 #endif
-    if (seek_to(avi.f, c->pos) != 0 ||
-        fread(V.buf, 1, c->size, avi.f) != c->size)
+    if (chunk_read(&avi.v, i, V.buf) < 0)
         return 0;
     memset(V.buf + c->size, 0, 64); /* Xvid reads 32 bits at a time */
+#ifdef TINYVID_TRACE
+    if (avi.asf)                    /* tests: each frame as put together */
+        fprintf(stderr, "TRACE chunk %d size %u crc %08x\n", i, c->size,
+                (unsigned)trace_crc(0, V.buf, c->size));
+#endif
 
 #ifdef WITH_MJPEG
     if (avi.vcodec == VC_MJPEG)
@@ -1299,8 +1419,7 @@ static int video_is_key(int i)
  * frames before it without showing them). */
 static double avi_seek(double t, double from)
 {
-    int d = avi.v_delay;
-    int f = (int)(t * avi.fps + 1e-6) + d, cur = (int)(from * avi.fps) + d, k;
+    int f = frame_at(t), cur = frame_at(from), k;
 
     if (f >= avi.v.n) f = avi.v.n - 1;
     if (f < 0) f = 0;
@@ -1315,10 +1434,10 @@ static double avi_seek(double t, double from)
         for (j = cur + 1; j < avi.v.n; j++)
             if (video_is_key(j)) {
                 V.next = j;
-                return (j - d) / avi.fps;
+                return frame_time(j);
             }
     }
-    return (f - d) / avi.fps;
+    return frame_time(f);
 }
 
 static int avi_video(double *pts)
@@ -1332,19 +1451,19 @@ static int avi_video(double *pts)
 #endif
     if (V.next >= end)
         return -1;
-    t = (V.next - avi.v_delay) / avi.fps;
+    t = frame_time(V.next);
     if (t < VF.skip_before) {
         /* Behind: if there is a key frame up to skip_before, go on from
          * there; the frames before it would not be shown. Motion-JPEG
          * (every frame a key frame) then decodes no late frame. */
-        int k = (int)(VF.skip_before * avi.fps + 1e-6) + avi.v_delay;
+        int k = frame_at(VF.skip_before);
         if (k >= avi.v.n)
             k = avi.v.n - 1;
         for (; k > V.next; k--)
             if (video_is_key(k)) {
                 V.next = k;
                 V.discont = 1;
-                t = (k - avi.v_delay) / avi.fps;
+                t = frame_time(k);
                 break;
             }
     }
@@ -1385,11 +1504,14 @@ static struct {
 
 static int audio_read_chunk(uint8_t *dst)
 {
-    const chunk_t *c = &avi.a.c[A.next++];
-    if (seek_to(avi.f, c->pos) != 0 ||
-        fread(dst, 1, c->size, avi.f) != c->size)
+    int i = A.next++;
+    if (chunk_read(&avi.a, i, dst) < 0)
         return 0;
-    return (int)c->size;
+#ifndef NO_ASF
+    if (avi.asf)
+        asf_unspread(dst, (int)avi.a.c[i].size);
+#endif
+    return (int)avi.a.c[i].size;
 }
 
 static int mpa_frame_samples(const mp3dec_frame_info_t *fi)
@@ -1827,7 +1949,7 @@ static int avi_open_all(const char *path)
     VI.aspect = avi_aspect();
     if (video_open() < 0)               /* reads the VOL: size, aspect */
         return -1;
-    dur = avi.v.n / avi.fps;
+    dur = avi.v_ordered ? frame_time(avi.v.n) : avi.v.n / avi.fps;   /* ASF: by the times */
     VI.duration = dur;
 #ifdef WITH_AAC
     if (avi.acodec == AC_AAC && avi.a.n) {
@@ -1846,7 +1968,7 @@ static int avi_open_all(const char *path)
 #endif
 
     fprintf(stderr, "%s: %dx%d %.3f fps %s%.4s, %d frames (%d:%02d)",
-            path, VI.width, VI.height, avi.fps, avi.mov ? "QuickTime " : "",
+            path, VI.width, VI.height, avi.fps, avi.mov ? "QuickTime " : avi.asf ? "ASF " : "",
             (const char *)&avi.fourcc,
             avi.v.n, (int)dur / 60, (int)dur % 60);
     if (avi.acodec != AC_NONE) {
@@ -1930,13 +2052,33 @@ const struct source mp4play_source = {
 };
 #endif
 
+#ifndef NO_ASF
+static int wmv_probe(const uint8_t *b, int n, const char *path)
+{
+    if (n >= 16 && asf_head(b))
+        return 2;
+    return has_extension(path, ".wmv .asf") ? 1 : 0;
+}
+
+#ifndef TINYVID_MULTI
+static
+#endif
+const struct source wmvplay_source = {
+    "wmvplay", "file.wmv",
+    avi_open_all, avi_close_all, avi_video, avi_seek,
+    avi_audio_seek, avi_audio_read, wmv_probe,
+};
+#endif
+
 #ifndef TINYVID_MULTI               /* in tinyvid, tinyvid.c has main() */
 int main(int argc, char **argv)
 {
-#ifdef NO_AVI
+#if !defined(NO_AVI)
+    return player_main(argc, argv, &aviplay_source);
+#elif !defined(NO_MOV)
     return player_main(argc, argv, &mp4play_source);
 #else
-    return player_main(argc, argv, &aviplay_source);
+    return player_main(argc, argv, &wmvplay_source);
 #endif
 }
 #endif

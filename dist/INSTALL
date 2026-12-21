@@ -6,6 +6,8 @@ tinyvid binaries
                  MPEG audio, AC3, LPCM sound; MPEG video streams .m1v, .m2v
     mp4play      MP4 and QuickTime (.mp4, .m4v, .mov): H.264, Xvid/DivX,
                  Motion-JPEG; AAC, MP3, AC3, PCM, IMA4 sound
+    wmvplay      ASF / Windows Media (.wmv, .asf): DivX 3 / MS-MPEG4 v3,
+                 Xvid/DivX; WMA v1/v2, MP3, PCM sound
     tinyvid      all players in one program: picks the player per file
     tinyvid.sh   plays a file with the best player found (mpv, mplayer,
                  ffplay, then tinyvid's; -t: tinyvid's first)
@@ -18,18 +20,18 @@ Install
 -------
 Copy the programs to a directory in your PATH, e.g.
 
-    cp aviplay mpegplay mp4play tinyvid tinyvid.sh /usr/local/bin/
+    cp aviplay mpegplay mp4play wmvplay tinyvid tinyvid.sh /usr/local/bin/
 
 or, for ~/bin:
 
-    mkdir -p ~/bin && cp aviplay mpegplay mp4play tinyvid tinyvid.sh ~/bin/
+    mkdir -p ~/bin && cp aviplay mpegplay mp4play wmvplay tinyvid tinyvid.sh ~/bin/
 
 Either the players or tinyvid alone is enough. tinyvid run under the
-name aviplay, mpegplay or mp4play is that player, so links can take the
+name aviplay, mpegplay, mp4play or wmvplay is that player, so links can take the
 place of them:
 
     cd /usr/local/bin && ln -sf tinyvid aviplay && ln -sf tinyvid mpegplay &&
-        ln -sf tinyvid mp4play
+        ln -sf tinyvid mp4play && ln -sf tinyvid wmvplay
 
 Check the download first, if you like:
 

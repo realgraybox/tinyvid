@@ -30,7 +30,7 @@ set -e
 
 : "${VERSION:?}" "${CC:?}" "${O:=build}" "${STATIC:=0}" "${UPX:=0}"
 : "${SHA256SUM:=sha256sum}"
-BINS="aviplay mpegplay mp4play tinyvid"
+BINS="aviplay mpegplay mp4play wmvplay tinyvid"
 
 machine=`$CC -dumpmachine`
 arch=`echo "$machine" | cut -d- -f1`
