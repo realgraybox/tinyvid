@@ -713,6 +713,42 @@ for f in wmv1 wmv2 mp42 mp43; do
 done
 python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
 rm -f wmvplay-sim
+echo "== WMA Pro (wmapro.c): the files in tests/clips/wmapro, if any (ffmpeg cannot make them)"
+make -s wmvplay-sim
+for f in tests/clips/wmapro/*.wmv tests/clips/wmapro/*.wma; do
+    [ -f "$f" ] || continue
+    ffmpeg -v error -y -i "$f" -vn -f s16le -ac 2 tests/ref.raw
+    for o in "" "-s 0.5"; do
+        rm -f tests/dump.raw
+        timeout 12 env SIM_DUMP=tests/dump.raw ./wmvplay-sim $o "$f" 2>tests/trace.txt || true
+        [ -z "$o" ] && grep -v TRACE tests/trace.txt | grep -v SIM
+        python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
+        python3 - "$f" "$o" <<'EOF2'
+import array, math, subprocess, sys
+f, o = sys.argv[1], sys.argv[2]
+rate = int(subprocess.check_output(['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries',
+       'stream=sample_rate', '-of', 'csv=p=0', f]).decode())
+a = array.array('h', open('tests/dump.raw', 'rb').read()); b = array.array('h', open('tests/ref.raw', 'rb').read())
+best = None
+# after a jump: from where it went (the video frame), as the trace says
+t = [l.split() for l in open('tests/trace.txt') if l.startswith('TRACE seek')]
+start = int(round(float(t[0][4]) * rate)) * 2 if o and t else 0
+for off in range(start - 2 * 4096, start + 2 * 4097, 2):
+    if off < 0: continue
+    n = min(len(a), len(b) - off) - 2 * 2048        # (the first 2048 after a jump: the overlap)
+    if n < 20000: continue
+    st = max(2, n // 40000 * 2)
+    s = e = 0.0
+    for k in range(2 * 2048, n, st):
+        y = b[off + k]; s += y * y; e += (a[k] - y) ** 2
+    snr = 10 * math.log10(s / e) if e else 199
+    if best is None or snr > best[0]: best = (snr, (off - start) // 2)
+print('%s %s: sound SNR %.0f dB, %+d samples from its time' % (f.split('/')[-1], o or 'from the start', best[0], best[1]))
+EOF2
+    done
+done
+rm -f tests/dump.raw tests/ref.raw wmvplay-sim
+
 echo "== aviplay AVI_H264=1 AVI_VC1=1 (FFmpeg's library as tinyvid has it): WMV and MS-MPEG4 AVI files"
 make -s AVI_H264=1 AVI_VC1=1 aviplay-sim
 for c in wmv2 msmpeg4v2:mp42 msmpeg4:div3; do

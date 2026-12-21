@@ -18,7 +18,7 @@ static binaries as well as with a current glibc.
                 sound
     wmvplay     ASF / Windows Media (.wmv, .asf): WMV 7, 8 and 9 (WMV1,
                 WMV2, WMV3), VC-1, MS-MPEG4 v1-3, MPEG-4 ASP; WMA v1/v2,
-                MP3, PCM sound (WMA Pro not yet)
+                WMA Pro, MP3, PCM sound
     mpegplay    MPEG program streams: .mpg, .vob, VCD .dat with MPEG-1 or
                 MPEG-2 video; MPEG audio, AC3 and LPCM sound; MPEG-1/2
                 video streams (.m1v, .m2v)
@@ -37,7 +37,7 @@ files in a row.
 |---|---|---|---|
 | aviplay | AVI (OpenDML too) with MPEG-4 ASP, DivX 3 or MJPEG video | xvidcore, msmpeg4.c, minimp3, liba52, wmadec.c, stb_image | done |
 | mp4play | MP4 and QuickTime with H.264, MPEG-4 ASP or MJPEG video | FFmpeg 0.6.7's H.264 decoder, xvidcore, aacdec.c, minimp3, liba52, stb_image | done |
-| wmvplay | ASF (.wmv, .asf) with WMV 7/8/9, VC-1, MS-MPEG4 or MPEG-4 ASP video | FFmpeg 0.6.7's WMV 7/8 and MS-MPEG4 decoders, FFmpeg 0.7.17's VC-1 decoder, xvidcore, wmadec.c, minimp3 | WMV done; WMA Pro next |
+| wmvplay | ASF (.wmv, .asf) with WMV 7/8/9, VC-1, MS-MPEG4 or MPEG-4 ASP video | FFmpeg 0.6.7's WMV 7/8 and MS-MPEG4 decoders, FFmpeg 0.7.17's VC-1 decoder, xvidcore, wmadec.c, wmapro.c, minimp3 | done |
 | mpegplay | MPEG-1/2 program streams (.mpg, .vob, .dat), video streams (.m1v, .m2v) | libmpeg2, liba52, minimp3 | done |
 
 Together they cover most video files short of the newest: AVI films of
@@ -69,6 +69,7 @@ libxvid and libmp3lame, `-c:v libxvid -c:a libmp3lame` works as well.
     make AC3=0              # aviplay, mp4play without AC3 sound (liba52), ~25 KB less
     make DIVX3=0            # aviplay without DivX 3 video, ~20 KB less
     make WMA=0              # aviplay without WMA sound, ~20 KB less
+    make WMAPRO=0           # wmvplay without WMA Pro sound, ~20 KB less
     make AVI_H264=1         # aviplay with H.264 AVI files too, ~200 KB more
     make VC1=0              # wmvplay without WMV 7/8/9 and VC-1, ~230 KB less
     make AVI_VC1=1          # aviplay with WMV and MS-MPEG4 v1/v2 AVI files too
@@ -106,7 +107,7 @@ tree builds for 32- and 64-bit. Unused code (the Xvid encoder, unused audio
 paths) is dropped by `--gc-sections`.
 
 Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 384 KB, mp4play
-564 KB, wmvplay 628 KB, mpegplay 208 KB, tinyvid 884 KB (about 16 KB less each with
+564 KB, wmvplay 648 KB, mpegplay 208 KB, tinyvid 904 KB (about 16 KB less each with
 `SMALL_FONTS=1`). Of mp4play, the H.264 decoder is about 200 KB; of wmvplay,
 the WMV decoders about 250 KB (about 190 KB more in tinyvid, which shares
 FFmpeg's common parts with H.264). The options
@@ -293,8 +294,8 @@ ASF files (.wmv, .asf) as Windows Media Player and its encoders wrote them.
 | Video | WMV 9 (`WMV3`, simple and main profile, B-frames too), VC-1 advanced profile (`WVC1`, `WMVA`, progressive) |
 | | WMV 7 and 8 (`WMV1`, `WMV2`), MS-MPEG4 v1, v2, v3 (`MP41`, `MP42`, `MP43`, `DIV3`) |
 | | MPEG-4 ASP (`MP4S`, `M4S2`, `XVID`, `DX50`) |
-| Sound | WMA v1/v2 (`0x160`, `0x161`), MP3, PCM, u-law/A-law, IMA/MS ADPCM |
-| Not yet | WMA Pro and Lossless; interlaced VC-1; DRM-protected files |
+| Sound | WMA v1/v2 (`0x160`, `0x161`), WMA Pro (`0x162`, up to 8 channels, mixed down to stereo; 24-bit), MP3, PCM, u-law/A-law, IMA/MS ADPCM |
+| Not supported | WMA Lossless and WMA Voice (played without sound); interlaced VC-1; DRM-protected files |
 
 The WMV decoders are FFmpeg's (`third_party/ffmpeg`, the files they
 need), built as the H.264 one is: WMV 7/8 and MS-MPEG4 from FFmpeg 0.6.7,
@@ -303,7 +304,13 @@ and WMV 9 / VC-1 from FFmpeg 0.7.17, which decodes it more accurately
 pictures are those FFmpeg 0.6.7 and 0.7.17 give, byte for byte (the tests
 compare them); today's FFmpeg decodes WMV 7/8, MS-MPEG4 and most WMV 9
 files the same, and some WMV 9 files within a few levels (52 dB). WMV 9
-needs about as much CPU as H.264. With `make VC1=0` wmvplay has
+needs about as much CPU as H.264.
+
+WMA Pro sound is `wmapro.c`, a port of FFmpeg 2.8's decoder (with the
+start and end trimming of today's FFmpeg), on tinyvid's own bit reader
+and MDCT, shared with WMA v1/v2: about 20 KB, and without FFmpeg's
+library (so with `VC1=0` too). Its sound is today's FFmpeg's to float
+rounding (about 104 dB); more than two channels are mixed down to stereo. With `make VC1=0` wmvplay has
 tinyvid's own DivX 3 decoder and Xvid only (MS-MPEG4 v3 and MPEG-4 ASP
 files), about 230 KB less.
 
@@ -432,7 +439,9 @@ For ASF files, each frame wmvplay reads is checked against ffmpeg's packet
 (`tests/chunkcheck.py`) and each picture's time against the file's
 (`tests/ptscheck.py`), dropped frames and jumps included; the WMV and
 MS-MPEG4 decoders' pictures against ffmpeg's, with their times
-(`tests/ffvcheck.py`).
+(`tests/ffvcheck.py`). ffmpeg cannot make WMA Pro files: WMA Pro files
+put in `tests/clips/wmapro/` are checked against ffmpeg's decoding, from
+the start and after a jump.
 `BIG=1 sh tests/run.sh`
 also makes a 2.7 GB OpenDML file and
 plays it from its later parts. `tests/fakewm.c` is just enough of a window
@@ -447,6 +456,9 @@ manager to test EWMH fullscreen.
                   FFmpeg's by tools/gen_msmpeg4tab.py
     wmadec.c      WMA v1/v2 sound decoder, a port of FFmpeg's, LGPL-2.1+;
                   wmatab.h: its tables, made by tools/gen_wmatab.py
+    wmapro.c      WMA Pro sound decoder, a port of FFmpeg 2.8's, LGPL-2.1+;
+                  wmaprotab.h: its tables, FFmpeg's
+    mdct.c        the inverse MDCT of both WMA decoders, LGPL-2.1+
     aacdec.c      AAC-LC sound decoder, after FFmpeg's, LGPL-2.1+;
                   aactab.h: its tables, made by tools/gen_aactab.py
     vlc.h         bit reader and code tables for these decoders
@@ -498,7 +510,7 @@ The code written for tinyvid (aviplay.c, mpegplay.c, tinyvid.c, tinyvid.sh,
 video/, tests/, tools/) is under the zlib license, stated at the top of each file and in
 LICENSE. audio/ and xbmfont are zlib too (audio's TinyALSA part
 BSD-3-Clause), minimp3 and stb_image public domain. msmpeg4.c, wmadec.c,
-aacdec.c, their headers and tables, ported from FFmpeg, ffvdec.c and
+wmapro.c, mdct.c, aacdec.c, their headers and tables, ported from FFmpeg, ffvdec.c and
 FFmpeg's own files in third_party/ffmpeg are under the GNU LGPL
 version 2.1 or later (vlc.h is zlib). Xvid, libmpeg2 and liba52 are under the GNU GPL version 2 or later,
 so the player binaries (built with them) are distributed under the GPL: a

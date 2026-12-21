@@ -219,7 +219,7 @@ static struct {
     uint8_t *v_extra;               /* MPEG-4 stream headers kept apart */
     int v_extra_len;
     int a_pcm;                      /* PCM_BE16, PCM_S8 */
-    uint8_t a_extra[16];            /* the bytes after the WAVEFORMATEX (WMA's flags) */
+    uint8_t a_extra[32];            /* the bytes after the WAVEFORMATEX (WMA's flags; 18 for WMA Pro) */
     int a_extra_len;
     uint8_t a_cfg[64];              /* AAC: the AudioSpecificConfig */
     int a_cfg_len;
@@ -952,6 +952,11 @@ static int avi_setup(const char *path)
                  al > 0 && al <= 16384 && avi.a_avgbytes)
             avi.acodec = AC_WMA;        /* packets of a_align bytes */
 #endif
+#ifdef WITH_WMAPRO
+        else if (avi.a_tag == 0x0162 && ch >= 1 && ch <= 8 && al > 0 && al <= 65536 &&
+                 avi.a_avgbytes && avi.a_extra_len >= 18)
+            avi.acodec = AC_WMA;        /* WMA Pro: the same (A.wmapro) */
+#endif
         if (avi.acodec == AC_NONE || avi.a_srate <= 0) {
             fprintf(stderr, "%s: audio format 0x%04x not supported, playing without sound\n",
                     path, avi.a_tag);
@@ -1605,6 +1610,7 @@ static struct {
     int16_t  law[256];              /* u-law / A-law to 16 bit */
     int      ima4_pred[2], ima4_idx[2], ima4_on;   /* IMA4 across packets */
     void    *wma;                   /* wma_dec */
+    void    *wmapro;                /* wmapro_dec (WMA Pro, as AC_WMA) */
     void    *aac;                   /* aac_dec */
     uint8_t *in;                    /* compressed input */
     int      in_len, in_cap;
@@ -1825,11 +1831,25 @@ static int ac3_decode(void)
 #include "aacdec.h"
 #endif
 
+/* WMA v1/v2 (wmadec.c) and WMA Pro (wmapro.c): packets of a_align bytes */
 #ifdef WITH_WMA
 #include "wmadec.h"
+#endif
+#ifdef WITH_WMAPRO
+#include "wmapro.h"
+#endif
+#if defined(WITH_WMA) && defined(WITH_WMAPRO)
+#define WMA_PACKET (WMA_MAX_FRAMES > WMAPRO_MAX_FRAMES ? WMA_MAX_FRAMES : WMAPRO_MAX_FRAMES)
+#define wma_packet(b, o) (A.wmapro ? wmapro_decode(A.wmapro, b, o) : wma_decode(A.wma, b, o))
+#define wma_end(o) (A.wmapro ? 0 : wma_flush(A.wma, o))
+#elif defined(WITH_WMA)
 #define WMA_PACKET WMA_MAX_FRAMES
 #define wma_packet(b, o) wma_decode(A.wma, b, o)
 #define wma_end(o) wma_flush(A.wma, o)
+#elif defined(WITH_WMAPRO)
+#define WMA_PACKET WMAPRO_MAX_FRAMES
+#define wma_packet(b, o) wmapro_decode(A.wmapro, b, o)
+#define wma_end(o) 0
 #else
 #define WMA_PACKET 1
 #define wma_packet(b, o) 0
@@ -2010,6 +2030,10 @@ static void avi_audio_seek(double t)
         wma_reset(A.wma);
     }
 #endif
+#ifdef WITH_WMAPRO
+    if (A.wmapro)
+        wmapro_reset(A.wmapro);
+#endif
     if (A.skip < 0)
         A.skip = 0;
     A.in_len = A.pcm_len = A.pcm_pos = 0;
@@ -2038,6 +2062,9 @@ static void avi_close_all(void)
 #endif
 #ifdef WITH_WMA
     wma_destroy(A.wma);
+#endif
+#ifdef WITH_WMAPRO
+    wmapro_destroy(A.wmapro);
 #endif
 #ifdef WITH_AAC
     aac_destroy(A.aac);
@@ -2120,7 +2147,7 @@ static int avi_open_all(const char *path)
         };
         fprintf(stderr, ", %s %d Hz %d ch",
                 avi.acodec == AC_LAW ? (avi.a_tag == 7 ? "u-law" : "A-law")
-                                     : name[avi.acodec],
+                : avi.acodec == AC_WMA && avi.a_tag == 0x0162 ? "WMA Pro" : name[avi.acodec],
                 avi.a_srate, avi.a_channels);
     }
     fprintf(stderr, "\n");
@@ -2134,8 +2161,17 @@ static int avi_open_all(const char *path)
             return 0;
         }
 #endif
+#ifdef WITH_WMAPRO
+        if (avi.acodec == AC_WMA && avi.a_tag == 0x0162 &&
+            !(A.wmapro = wmapro_create(avi.a_channels, avi.a_srate, avi.a_align,
+                                       avi.a_extra, avi.a_extra_len))) {
+            msg("cannot start the WMA Pro decoder, playing without sound\n");
+            avi.acodec = AC_NONE;
+            return 0;
+        }
+#endif
 #ifdef WITH_WMA
-        if (avi.acodec == AC_WMA &&
+        if (avi.acodec == AC_WMA && avi.a_tag != 0x0162 &&
             !(A.wma = wma_create(avi.a_tag == 0x0160 ? 1 : 2, avi.a_channels, avi.a_srate,
                                  (int)avi.a_avgbytes, avi.a_align, avi.a_extra,
                                  avi.a_extra_len))) {

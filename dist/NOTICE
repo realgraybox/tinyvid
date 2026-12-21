@@ -46,11 +46,20 @@ with VC1=0, unless built with DIVX3=0)
     License 2.1 or later (licenses/LGPL-2.1.txt).
 
 wmadec.c (WMA v1/v2 sound decoder; aviplay and wmvplay, unless built
-with WMA=0)
+with WMA=0), and mdct.c (its MDCT, shared with wmapro.c)
     A port of FFmpeg's WMA decoder (wmadec.c, wma.c, its MDCT) and its
     tables: Copyright (c) 2002 The FFmpeg Project; the port (C) 2026
     M. Glargaard. GNU Lesser General Public License 2.1 or later
     (licenses/LGPL-2.1.txt).
+
+wmapro.c, wmaprotab.h (WMA Pro sound decoder; wmvplay and tinyvid, unless
+built with WMAPRO=0)
+    A port of FFmpeg 2.8's WMA Pro decoder (wmaprodec.c, with the parts of
+    wma.c and wma_common.c it uses, and the start and end trimming of
+    later FFmpeg) and its tables (wmaprodata.h, unchanged): Copyright (c)
+    2007 Baptiste Coudurier, Benjamin Larsson, Ulion, (c) 2008-2011 Sascha
+    Sommer, Benjamin Larsson; the port (C) 2026 M. Glargaard. GNU Lesser
+    General Public License 2.1 or later (licenses/LGPL-2.1.txt).
 
 aacdec.c (AAC-LC sound decoder; mp4play and tinyvid, unless built with AAC=0)
     After FFmpeg 0.5's AAC decoder, with its tables: Copyright (c)

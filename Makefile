@@ -5,7 +5,7 @@
 #   mp4play   MP4 and QuickTime (.mp4, .m4v, .mov): H.264, Xvid/DivX, MJPEG;
 #             AAC, MP3, MP2, AC3, PCM, u-law/A-law, IMA4
 #   wmvplay   ASF (.wmv, .asf): WMV 7/8/9, VC-1, MS-MPEG4 v1-3, MPEG-4 ASP;
-#             WMA, MP3, PCM
+#             WMA v1/v2, WMA Pro, MP3, PCM
 #   mpegplay  MPEG-1/2 program streams (.mpg, .vob, VCD .dat) and video
 #             streams (.m1v, .m2v); MP2, AC3, LPCM
 #
@@ -26,6 +26,7 @@
 #   make DIVX3=0              aviplay, wmvplay: no DivX 3 / MS-MPEG4 v3 video
 #                             (where VC1=1, FFmpeg's decoder plays it anyway)
 #   make WMA=0                aviplay, wmvplay: no WMA (Windows Media Audio v1/v2) sound
+#   make WMAPRO=0             wmvplay: no WMA Pro (Windows Media Audio 9 Professional)
 #   make AVI_H264=1           aviplay: H.264 AVI files too (FFmpeg, ~200 KB)
 #   make VC1=0                wmvplay: no WMV 7/8/9 or VC-1 (FFmpeg, ~230 KB
 #                             less; ~200 KB where H.264 is in too): MS-MPEG4 v3
@@ -67,6 +68,7 @@ VERSION := $(shell cat VERSION)
 MJPEG   ?= 0
 DIVX3   ?= 1
 WMA     ?= 1
+WMAPRO  ?= 1
 MP2     ?= 0
 AC3     ?= 1
 AAC     ?= 1
@@ -149,9 +151,13 @@ ifeq ($(DIVX3),1)
 endif
 ifeq ($(WMA),1)
     AVI_DEFS += -DWITH_WMA
-    AVI_CODECS += $(O)/wmadec.o
+    AVI_CODECS += $(O)/wmadec.o $(O)/mdct.o
     WMV_DEFS += -DWITH_WMA
-    WMV_CODECS += $(O)/wmadec.o
+    WMV_CODECS += $(O)/wmadec.o $(O)/mdct.o
+endif
+ifeq ($(WMAPRO),1)
+    WMV_DEFS += -DWITH_WMAPRO
+    WMV_CODECS += $(O)/wmapro.o $(if $(filter 1,$(WMA)),,$(O)/mdct.o)
 endif
 ifeq ($(AVI_H264),1)
     AVI_DEFS += -DWITH_H264
@@ -199,7 +205,7 @@ LDLIBS += $(X11_EXT) $(X11_LIBS) -lm
 
 # The options of this build, kept in $(O)/config: when they change, every
 # object is rebuilt (make STATIC=1 after make, or make release MJPEG=1 ...).
-CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(DIVX3)|$(WMA)|$(MP2)|$(AC3)|$(AAC)|$(H264)|$(AVI_H264)|$(VC1)|$(AVI_VC1)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
+CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(DIVX3)|$(WMA)|$(WMAPRO)|$(MP2)|$(AC3)|$(AAC)|$(H264)|$(AVI_H264)|$(VC1)|$(AVI_VC1)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
 CONFIG_STAMP = $(O)/config
 $(shell mkdir -p $(O); echo '$(subst ','',$(CONFIG))' > $(O)/config.new; \
         if cmp -s $(O)/config.new $(O)/config; then rm -f $(O)/config.new; \
@@ -278,7 +284,7 @@ $(O)/mp4play.o: aviplay.c quicktime.c aacdec.h ffvdec.h video/player.h third_par
 wmvplay: $(O)/wmvplay.o $(WMV_CODECS) $(PLAYER_OBJS) $(XVID_LIB) $(AVI_A52) $(CONFIG_STAMP)
 	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $(LINKED) $(LDLIBS)
 
-$(O)/wmvplay.o: aviplay.c asf.c msmpeg4.h wmadec.h ffvdec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
+$(O)/wmvplay.o: aviplay.c asf.c msmpeg4.h wmadec.h wmapro.h ffvdec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(AVI_INC) $(WMV_DEFS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
 # (FFmpeg's public headers only: not its internal config)
@@ -345,7 +351,7 @@ tinyvid: $(O)/tinyvid.o $(O)/multi/aviplay.o $(MULTI_CODECS) $(O)/multi/mpegplay
 $(O)/tinyvid.o: tinyvid.c video/player.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
-$(O)/multi/aviplay.o: aviplay.c quicktime.c asf.c msmpeg4.h wmadec.h aacdec.h ffvdec.h video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP)
+$(O)/multi/aviplay.o: aviplay.c quicktime.c asf.c msmpeg4.h wmadec.h wmapro.h aacdec.h ffvdec.h video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(AVI_INC) -DTINYVID_MULTI $(MULTI_DEFS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
@@ -365,7 +371,14 @@ $(O)/msmpeg4.o: msmpeg4.c msmpeg4.h msmpeg4tab.h vlc.h $(CONFIG_STAMP) | $(O)
 # WMA decoder. -fno-builtin: only the C89 maths functions it names (cos,
 # sin, sqrt, pow, floor); gcc would make some cosf, sqrtf or sincos, which
 # an older uClibc has not
-$(O)/wmadec.o: wmadec.c wmadec.h wmatab.h vlc.h $(CONFIG_STAMP) | $(O)
+$(O)/wmadec.o: wmadec.c wmadec.h wmatab.h vlc.h mdct.h $(CONFIG_STAMP) | $(O)
+	$(CC) $(BASE) $(CFLAGS) -fno-builtin -c -o $@ $<
+
+# WMA Pro decoder, and the MDCT of both: the same
+$(O)/wmapro.o: wmapro.c wmapro.h wmaprotab.h vlc.h mdct.h $(CONFIG_STAMP) | $(O)
+	$(CC) $(BASE) $(CFLAGS) -fno-builtin -c -o $@ $<
+
+$(O)/mdct.o: mdct.c mdct.h $(CONFIG_STAMP) | $(O)
 	$(CC) $(BASE) $(CFLAGS) -fno-builtin -c -o $@ $<
 
 # AAC decoder: the same (sin, cos, sqrt, pow, ldexp)
