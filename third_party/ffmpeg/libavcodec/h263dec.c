@@ -523,6 +523,8 @@ retry:
 #endif
     }
 
+#ifndef TINYVID_H264    /* tinyvid: MPEG-4's (quarter_sample); its decoder is not
+                         * built here, and this kept 15 KB of MPEG-4 qpel code */
     if(s->workaround_bugs& FF_BUG_STD_QPEL){
         SET_QPEL_FUNC(qpel_pixels_tab[0][ 5], qpel16_mc11_old_c)
         SET_QPEL_FUNC(qpel_pixels_tab[0][ 7], qpel16_mc31_old_c)
@@ -538,6 +540,7 @@ retry:
         SET_QPEL_FUNC(qpel_pixels_tab[1][13], qpel8_mc13_old_c)
         SET_QPEL_FUNC(qpel_pixels_tab[1][15], qpel8_mc33_old_c)
     }
+#endif
 
     if(avctx->debug & FF_DEBUG_BUGS)
         av_log(s->avctx, AV_LOG_DEBUG, "bugs: %X lavc_build:%d xvid_build:%d divx_version:%d divx_build:%d %s\n",

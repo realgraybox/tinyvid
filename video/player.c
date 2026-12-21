@@ -1484,7 +1484,7 @@ static struct {
     int      pcm_len, pcm_pos;
 } A;
 
-static const int16_t silence[2 * 1024];
+static int16_t silence[2 * 1024];    /* (not const: .bss, no room in the file) */
 static int16_t scaled[2 * 1024];
 
 /* Volume as a gain in 1/32768: squared, so the steps sound even. */

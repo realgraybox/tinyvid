@@ -2069,6 +2069,11 @@ skip_idct:
 }
 
 void MPV_decode_mb(MpegEncContext *s, DCTELEM block[12][64]){
+#ifdef TINYVID_H264
+    /* tinyvid: no lowres decoding (avctx->lowres stays 0), nor MPEG-1/2 */
+    MPV_decode_mb_internal(s, block, 0, 0);
+    return;
+#endif
 #if !CONFIG_SMALL
     if(s->out_format == FMT_MPEG1) {
         if(s->avctx->lowres) MPV_decode_mb_internal(s, block, 1, 1);

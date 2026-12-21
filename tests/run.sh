@@ -1015,3 +1015,39 @@ echo "== tinyvid.sh: a file tinyvid can't play gets the ffmpeg command"
 ln -sf ../../tinyvid tests/bin/tinyvid
 PATH=$PWD/tests/bin:/usr/bin:/bin timeout 3 sh tinyvid.sh -t tests/clips/junk.txt || true
 rm -rf tests/bin tinyvid tests/clips/mpeg_named.avi tests/clips/junk.txt
+
+echo "== make AVI_MOV=1: aviplay plays QuickTime and MP4 files too"
+make -s AVI_MOV=1 aviplay-sim
+for f in qt_ac3.mov qt_bframes.mov iso_mp4v_mp3.mp4; do
+    timeout 12 ./aviplay-sim $C/$f 2>tests/trace.txt || true
+    grep -v TRACE tests/trace.txt | grep -v SIM
+    python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0' || true
+done
+./aviplay-sim -n $C/h264_aac.mp4 || true          # (H.264 and AAC: AVI_H264=1 AVI_AAC=1)
+rm -f aviplay-sim
+echo "== make MULTI_WMV=0: tinyvid without wmvplay"
+make -s MULTI_WMV=0 multi
+./tinyvid -n $C/qt_ac3.mov tests/clips/asf/mp43_wma2.wmv || true
+ls -l tinyvid | awk '{ print "(" $5 " bytes)" }' > /dev/null
+rm -f tinyvid
+echo "== xvidcore: XVID_TRIM=1 against all of its decoder, each picture to BGRA, RGB565, RGB555, I420"
+make -s O=build-xvidfull XVID_TRIM=0 build-xvidfull/libxvidcore.a
+make -s build/libxvidcore.a
+for b in build build-xvidfull; do
+    cc -O2 -I./third_party/xvidcore/src -o tests/xviddump-$(basename $b) tests/xviddump.c $b/libxvidcore.a -lm -lpthread
+done
+[ -f $C/qpel_b.m4v ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=352x288:rate=25 -t 4 \
+    -c:v mpeg4 -qscale:v 5 -flags +qpel -bf 2 $C/qpel_b.m4v
+[ -f $C/interlaced.m4v ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=720x576:rate=25 -t 3 \
+    -c:v mpeg4 -qscale:v 5 -flags +ildct+ilme -top 1 -bf 1 $C/interlaced.m4v
+for f in xvid_mp3 divx_vbr dx50_pcm; do
+    [ -f $C/$f.m4v ] || ffmpeg -v error -y -i $C/$f.avi -c:v copy -f m4v $C/$f.m4v
+done
+for f in xvid_mp3 divx_vbr dx50_pcm qpel_b interlaced; do
+    for csp in BGRA:64 RGB565:2048 RGB555:1024 I420:2; do
+        a=$(tests/xviddump-build $C/$f.m4v ${csp#*:}); b=$(tests/xviddump-build-xvidfull $C/$f.m4v ${csp#*:})
+        [ "$a" = "$b" ] && r="the same" || r="DIFFERENT: $b"
+        echo "$f.m4v ${csp%:*}: $a, $r"
+    done
+done
+rm -rf build-xvidfull tests/xviddump-build tests/xviddump-build-xvidfull

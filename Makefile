@@ -33,6 +33,12 @@
 #                             and MPEG-4 ASP files only
 #   make AVI_VC1=1            aviplay: WMV 7/8/9 and VC-1 AVI files too
 #   make AVI_AAC=1            aviplay: AAC sound in AVI files too
+#   make AVI_MOV=1            aviplay: MP4 and QuickTime files too, as mp4play
+#                             (with its codecs that aviplay has; AVI_AAC=1 and
+#                             AVI_H264=1 for AAC and H.264)
+#   make MULTI_WMV=0          tinyvid: no wmvplay (ASF files), nor its codecs
+#                             that only it has (WMA Pro; FFmpeg's WMV / VC-1
+#                             unless AVI_VC1=1)
 #   make MP2=1                aviplay, mp4play: also MPEG-1/2 Layer I/II sound
 #                             (mpegplay always has it)
 #   make AC3=0                aviplay, mp4play: no AC3 sound (liba52, ~25 KB
@@ -40,6 +46,9 @@
 #   make AAC=0                mp4play: no AAC sound, ~24 KB less
 #   make H264=0               mp4play: no H.264 (~200 KB less): MP4 files
 #                             with MPEG-4 ASP or Motion-JPEG only
+#   make XVID_TRIM=0          all of xvidcore's decoder (by default without its
+#                             colour conversions tinyvid doesn't use and its
+#                             postprocessing, which it never asks for: ~68 KB)
 #   make SMALL_FONTS=1        on-screen text from the 6x13 font only (~17 KB
 #                             smaller; large screens get it scaled up)
 #   make XSHM=1               MIT-SHM pictures (needs libXext): pictures cost
@@ -78,6 +87,9 @@ AVI_H264 ?= 0
 VC1     ?= 1
 AVI_VC1 ?= 0
 AVI_AAC ?= 0
+AVI_MOV ?= 0
+MULTI_WMV ?= 1
+XVID_TRIM ?= 1
 XSHM    ?= 0
 SMALL_FONTS ?= 0
 DEBUG   ?= 0
@@ -136,13 +148,14 @@ endif
 # (ASF), each with its own codecs (_DEFS, _CODECS); tinyvid has all three,
 # and all the codecs. The FFmpeg decoders each one plays (_FF: h for H.264,
 # w for WMV / VC-1 / MS-MPEG4) choose its FFmpeg library, $(O)/libff-*.a.
-AVI_DEFS   = -DNO_MOV -DNO_ASF
+AVI_DEFS   = $(if $(filter 1,$(AVI_MOV)),,-DNO_MOV) -DNO_ASF
 MP4_DEFS   = -DNO_AVI -DNO_ASF
 WMV_DEFS   = -DNO_AVI -DNO_MOV
 AVI_FF     = $(if $(filter 1,$(AVI_H264)),h)$(if $(filter 1,$(AVI_VC1)),w)
 MP4_FF     = $(if $(filter 1,$(H264)),h)
 WMV_FF     = $(if $(filter 1,$(VC1)),w)
-MULTI_FF   = $(if $(filter h,$(subst w,,$(AVI_FF)$(MP4_FF))),h)$(if $(findstring w,$(AVI_FF)$(WMV_FF)),w)
+MULTI_WMV_FF = $(if $(filter 1,$(MULTI_WMV)),$(WMV_FF))
+MULTI_FF   = $(if $(findstring h,$(AVI_FF)$(MP4_FF)),h)$(if $(findstring w,$(AVI_FF)$(MULTI_WMV_FF)),w)
 FF_USE     = $(if $(1),$(O)/ffvdec.o $(O)/libm_compat.o $(O)/libff-$(1).a)
 # DivX 3: tinyvid's msmpeg4.c, or FFmpeg's where the WMV decoders are in
 ifeq ($(DIVX3),1)
@@ -181,10 +194,13 @@ endif
 ifeq ($(H264),1)
     MP4_DEFS += -DWITH_H264
 endif
-MULTI_DEFS   = $(sort $(filter -DWITH_%,$(AVI_DEFS) $(MP4_DEFS) $(WMV_DEFS)))
+# tinyvid: all players, or without wmvplay (MULTI_WMV=0: no ASF reader)
+MULTI_PLAYERS = $(if $(filter 1,$(MULTI_WMV)),$(PLAYERS),$(filter-out wmvplay,$(PLAYERS)))
+MULTI_NO     = $(if $(filter 1,$(MULTI_WMV)),,-DNO_ASF)
+MULTI_DEFS   = $(sort $(filter -DWITH_%,$(AVI_DEFS) $(MP4_DEFS) $(if $(MULTI_NO),,$(WMV_DEFS)))) $(MULTI_NO)
 # (each player's FFmpeg library left out: tinyvid has its own, MULTI_FF)
 MULTI_CODECS = $(sort $(filter-out $(O)/libff-%.a $(if $(findstring w,$(MULTI_FF)),$(O)/msmpeg4.o), \
-                   $(AVI_CODECS) $(WMV_CODECS) $(MP4_CODECS))) $(call FF_USE,$(MULTI_FF))
+                   $(AVI_CODECS) $(if $(MULTI_NO),,$(WMV_CODECS)) $(MP4_CODECS))) $(call FF_USE,$(MULTI_FF))
 AVI_CODECS  += $(call FF_USE,$(AVI_FF))
 MP4_CODECS  += $(call FF_USE,$(MP4_FF))
 WMV_CODECS  += $(call FF_USE,$(WMV_FF))
@@ -211,7 +227,7 @@ LDLIBS += $(X11_EXT) $(X11_LIBS) -lm
 
 # The options of this build, kept in $(O)/config: when they change, every
 # object is rebuilt (make STATIC=1 after make, or make release MJPEG=1 ...).
-CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(DIVX3)|$(WMA)|$(WMAPRO)|$(MP2)|$(AC3)|$(AAC)|$(H264)|$(AVI_H264)|$(VC1)|$(AVI_VC1)|$(AVI_AAC)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
+CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(DIVX3)|$(WMA)|$(WMAPRO)|$(MP2)|$(AC3)|$(AAC)|$(H264)|$(AVI_H264)|$(VC1)|$(AVI_VC1)|$(AVI_AAC)|$(AVI_MOV)|$(MULTI_WMV)|$(XVID_TRIM)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
 CONFIG_STAMP = $(O)/config
 $(shell mkdir -p $(O); echo '$(subst ','',$(CONFIG))' > $(O)/config.new; \
         if cmp -s $(O)/config.new $(O)/config; then rm -f $(O)/config.new; \
@@ -322,7 +338,7 @@ $(O)/video/player.o: video/player.c video/player.h audio/audio.h third_party/xbm
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
-$(O)/aviplay.o: aviplay.c msmpeg4.h wmadec.h ffvdec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
+$(O)/aviplay.o: aviplay.c quicktime.c msmpeg4.h wmadec.h ffvdec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(AVI_INC) $(AVI_DEFS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
 $(O)/mpegplay.o: mpegplay.c video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP) | $(O)
@@ -355,7 +371,7 @@ tinyvid: $(O)/tinyvid.o $(O)/multi/aviplay.o $(MULTI_CODECS) $(O)/multi/mpegplay
 	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $(LINKED) $(LDLIBS)
 
 $(O)/tinyvid.o: tinyvid.c video/player.h Makefile $(CONFIG_STAMP) | $(O)
-	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
+	$(CC) $(CPPFLAGS) $(MULTI_NO) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
 $(O)/multi/aviplay.o: aviplay.c quicktime.c asf.c msmpeg4.h wmadec.h wmapro.h aacdec.h ffvdec.h video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
@@ -391,7 +407,55 @@ $(O)/mdct.o: mdct.c mdct.h $(CONFIG_STAMP) | $(O)
 $(O)/aacdec.o: aacdec.c aacdec.h aactab.h vlc.h $(CONFIG_STAMP) | $(O)
 	$(CC) $(BASE) $(CFLAGS) -fno-builtin -c -o $@ $<
 
+# xvidcore's decoder without what tinyvid never uses (xvid_trim.c): xvid.c,
+# image/image.c and decoder.c compiled with those names mapped to stubs,
+# xvidcore's files unchanged. XVID_TRIM=0: all of xvidcore's decoder.
+XVID_TRIM_OUT = yv12_to_rgb=tinyvid_xvid_unused_ptr yv12_to_rgb_c=tinyvid_xvid_unused \
+    yv12_to_bgr=tinyvid_xvid_unused_ptr yv12_to_bgr_c=tinyvid_xvid_unused \
+    yv12_to_abgr=tinyvid_xvid_unused_ptr yv12_to_abgr_c=tinyvid_xvid_unused \
+    yv12_to_rgba=tinyvid_xvid_unused_ptr yv12_to_rgba_c=tinyvid_xvid_unused \
+    yv12_to_argb=tinyvid_xvid_unused_ptr yv12_to_argb_c=tinyvid_xvid_unused \
+    yv12_to_yuyv=tinyvid_xvid_unused_ptr yv12_to_yuyv_c=tinyvid_xvid_unused \
+    yv12_to_uyvy=tinyvid_xvid_unused_ptr yv12_to_uyvy_c=tinyvid_xvid_unused \
+    yv12_to_bgri=tinyvid_xvid_unused_ptr yv12_to_bgri_c=tinyvid_xvid_unused \
+    yv12_to_abgri=tinyvid_xvid_unused_ptr yv12_to_abgri_c=tinyvid_xvid_unused \
+    yv12_to_rgbai=tinyvid_xvid_unused_ptr yv12_to_rgbai_c=tinyvid_xvid_unused \
+    yv12_to_argbi=tinyvid_xvid_unused_ptr yv12_to_argbi_c=tinyvid_xvid_unused \
+    yv12_to_yuyvi=tinyvid_xvid_unused_ptr yv12_to_yuyvi_c=tinyvid_xvid_unused \
+    yv12_to_uyvyi=tinyvid_xvid_unused_ptr yv12_to_uyvyi_c=tinyvid_xvid_unused
+XVID_TRIM_IN  = rgb555_to_yv12=tinyvid_xvid_unused_ptr rgb555_to_yv12_c=tinyvid_xvid_unused \
+    rgb565_to_yv12=tinyvid_xvid_unused_ptr rgb565_to_yv12_c=tinyvid_xvid_unused \
+    rgb_to_yv12=tinyvid_xvid_unused_ptr rgb_to_yv12_c=tinyvid_xvid_unused \
+    bgr_to_yv12=tinyvid_xvid_unused_ptr bgr_to_yv12_c=tinyvid_xvid_unused \
+    bgra_to_yv12=tinyvid_xvid_unused_ptr bgra_to_yv12_c=tinyvid_xvid_unused \
+    abgr_to_yv12=tinyvid_xvid_unused_ptr abgr_to_yv12_c=tinyvid_xvid_unused \
+    rgba_to_yv12=tinyvid_xvid_unused_ptr rgba_to_yv12_c=tinyvid_xvid_unused \
+    argb_to_yv12=tinyvid_xvid_unused_ptr argb_to_yv12_c=tinyvid_xvid_unused \
+    yuyv_to_yv12=tinyvid_xvid_unused_ptr yuyv_to_yv12_c=tinyvid_xvid_unused \
+    uyvy_to_yv12=tinyvid_xvid_unused_ptr uyvy_to_yv12_c=tinyvid_xvid_unused \
+    rgb555i_to_yv12=tinyvid_xvid_unused_ptr rgb555i_to_yv12_c=tinyvid_xvid_unused \
+    rgb565i_to_yv12=tinyvid_xvid_unused_ptr rgb565i_to_yv12_c=tinyvid_xvid_unused \
+    rgbi_to_yv12=tinyvid_xvid_unused_ptr rgbi_to_yv12_c=tinyvid_xvid_unused \
+    bgri_to_yv12=tinyvid_xvid_unused_ptr bgri_to_yv12_c=tinyvid_xvid_unused \
+    bgrai_to_yv12=tinyvid_xvid_unused_ptr bgrai_to_yv12_c=tinyvid_xvid_unused \
+    abgri_to_yv12=tinyvid_xvid_unused_ptr abgri_to_yv12_c=tinyvid_xvid_unused \
+    rgbai_to_yv12=tinyvid_xvid_unused_ptr rgbai_to_yv12_c=tinyvid_xvid_unused \
+    argbi_to_yv12=tinyvid_xvid_unused_ptr argbi_to_yv12_c=tinyvid_xvid_unused \
+    yuyvi_to_yv12=tinyvid_xvid_unused_ptr yuyvi_to_yv12_c=tinyvid_xvid_unused \
+    uyvyi_to_yv12=tinyvid_xvid_unused_ptr uyvyi_to_yv12_c=tinyvid_xvid_unused
+XVID_TRIM_PP  = init_postproc=tinyvid_xvid_init_postproc image_postproc=tinyvid_xvid_postproc
+ifeq ($(XVID_TRIM),1)
+$(O)/xvid/xvid.o:        XVID_D = $(addprefix -D,$(XVID_TRIM_OUT) $(XVID_TRIM_IN))
+$(O)/xvid/image/image.o: XVID_D = $(addprefix -D,$(XVID_TRIM_OUT))
+$(O)/xvid/decoder.o:     XVID_D = $(addprefix -D,$(XVID_TRIM_PP))
+XVID_OBJS += $(O)/xvid/xvid_trim.o
+endif
+
 $(O)/xvid/%.o: third_party/xvidcore/src/%.c $(CONFIG_STAMP)
+	@mkdir -p $(dir $@)
+	$(CC) $(BASE) $(CFLAGS) $(XVID_ARCH) $(XVID_D) -I./third_party/xvidcore/src -c -o $@ $<
+
+$(O)/xvid/xvid_trim.o: xvid_trim.c $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(BASE) $(CFLAGS) $(XVID_ARCH) -I./third_party/xvidcore/src -c -o $@ $<
 
@@ -423,7 +487,7 @@ SHA256SUM ?= sha256sum
 release: $(PLAYERS) tinyvid
 	@VERSION="$(VERSION)" CC="$(CC)" O="$(O)" STATIC="$(STATIC)" UPX="$(UPX)" \
 	 SHA256SUM="$(SHA256SUM)" CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)" \
-	 OPTIONS="STATIC=$(STATIC) XSHM=$(XSHM) MJPEG=$(MJPEG) DIVX3=$(DIVX3) WMA=$(WMA) MP2=$(MP2) AC3=$(AC3) AAC=$(AAC) H264=$(H264) AVI_H264=$(AVI_H264) SMALL_FONTS=$(SMALL_FONTS) AUDIO=$(strip $(AUDIO))" \
+	 OPTIONS="STATIC=$(STATIC) XSHM=$(XSHM) MJPEG=$(MJPEG) DIVX3=$(DIVX3) WMA=$(WMA) WMAPRO=$(WMAPRO) MP2=$(MP2) AC3=$(AC3) AAC=$(AAC) H264=$(H264) AVI_H264=$(AVI_H264) VC1=$(VC1) AVI_VC1=$(AVI_VC1) AVI_AAC=$(AVI_AAC) AVI_MOV=$(AVI_MOV) MULTI_WMV=$(MULTI_WMV) SMALL_FONTS=$(SMALL_FONTS) AUDIO=$(strip $(AUDIO))" \
 	 sh tools/release.sh
 
 # Source archive of what is checked in (git archive), with its .sha256.
@@ -439,7 +503,7 @@ install: $(PLAYERS)
 install-multi: multi
 	install -d $(DESTDIR)$(BINDIR)
 	install -m 755 tinyvid tinyvid.sh $(DESTDIR)$(BINDIR)/
-	cd $(DESTDIR)$(BINDIR) && for p in $(PLAYERS); do \
+	cd $(DESTDIR)$(BINDIR) && for p in $(MULTI_PLAYERS); do \
 	    rm -f $$p && $(LINK) tinyvid $$p; done
 
 uninstall:

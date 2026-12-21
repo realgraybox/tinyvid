@@ -42,7 +42,11 @@ extern const struct source aviplay_source, mpegplay_source, mp4play_source,
                            wmvplay_source;
 
 static const struct source *const all[] = { &aviplay_source, &mpegplay_source,
-                                            &mp4play_source, &wmvplay_source };
+                                            &mp4play_source,
+#ifndef NO_ASF                              /* (make MULTI_WMV=0: none) */
+                                            &wmvplay_source,
+#endif
+};
 #define NALL ((int)(sizeof(all) / sizeof(all[0])))
 
 static const char *base_name(const char *path)

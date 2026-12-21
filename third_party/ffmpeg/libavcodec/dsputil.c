@@ -4210,7 +4210,6 @@ av_cold void dsputil_init(DSPContext* c, AVCodecContext *avctx)
     tinyvid_qpel(put_h264_qpel, 0, 16);
     tinyvid_qpel(put_h264_qpel, 1, 8);
     tinyvid_qpel(put_h264_qpel, 2, 4);
-    tinyvid_qpel(put_h264_qpel, 3, 2);
     tinyvid_qpel(avg_h264_qpel, 0, 16);
     tinyvid_qpel(avg_h264_qpel, 1, 8);
     tinyvid_qpel(avg_h264_qpel, 2, 4);
@@ -4221,7 +4220,9 @@ av_cold void dsputil_init(DSPContext* c, AVCodecContext *avctx)
     c->avg_h264_chroma_pixels_tab[0]= avg_h264_chroma_mc8_c;
     c->avg_h264_chroma_pixels_tab[1]= avg_h264_chroma_mc4_c;
     c->avg_h264_chroma_pixels_tab[2]= avg_h264_chroma_mc2_c;
-    for(i=0; i<64; i++){    /* (all 4 rows, as the loop at the end) */
+    /* (no 2x2 row: H.264's blocks are 4x4 and up; the 2-tap tables, FFmpeg's
+     * "fast" mode, which tinyvid never asks for, get the same three rows) */
+    for(i=0; i<48; i++){
         c->put_2tap_qpel_pixels_tab[i>>4][i&15]= c->put_h264_qpel_pixels_tab[i>>4][i&15];
         c->avg_2tap_qpel_pixels_tab[i>>4][i&15]= c->avg_h264_qpel_pixels_tab[i>>4][i&15];
     }

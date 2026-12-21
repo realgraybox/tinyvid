@@ -418,6 +418,7 @@ static void qt_sound(qtrak_t *t)
         }
         if (a)
             n = qt_esds_dsi(a, (int)len, &dsi, &obj);
+        (void)n;                    /* (without AAC: only obj) */
         if (obj == 0x6B || obj == 0x69)
             tag = 0x0055;
 #ifdef WITH_AAC
@@ -714,6 +715,7 @@ static void qt_atoms(foff_t start, foff_t end, qtrak_t *t, int depth)
 }
 
 /* Is this the start of a QuickTime / MP4 file? (its first atom) */
+#if defined(TINYVID_MULTI) || defined(NO_AVI)      /* (mp4play's probe) */
 static int qt_is(const uint8_t *b, int n)
 {
     static const char *const top[] = {
@@ -727,6 +729,7 @@ static int qt_is(const uint8_t *b, int n)
             return 1;
     return 0;
 }
+#endif
 
 /* Read a QuickTime file's movie header: its tracks into avi. */
 static int qt_open(const char *path)

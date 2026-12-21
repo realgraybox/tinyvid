@@ -74,6 +74,10 @@ libxvid and libmp3lame, `-c:v libxvid -c:a libmp3lame` works as well.
     make VC1=0              # wmvplay without WMV 7/8/9 and VC-1, ~230 KB less
     make AVI_VC1=1          # aviplay with WMV and MS-MPEG4 v1/v2 AVI files too
     make AVI_AAC=1          # aviplay with AAC sound in AVI files (as mp4play's)
+    make AVI_MOV=1          # aviplay with MP4 and QuickTime files too (as mp4play,
+                            # with the codecs aviplay has; AVI_AAC=1 AVI_H264=1 for the rest)
+    make MULTI_WMV=0        # tinyvid without wmvplay (ASF files) and the codecs only it has
+    make XVID_TRIM=0        # all of Xvid's decoder (see below), ~68 KB more
     make AAC=0              # mp4play without AAC sound, ~24 KB less
     make H264=0             # mp4play without H.264 (MPEG-4 ASP and MJPEG only), ~200 KB less
     make XSHM=1             # MIT-SHM pictures (needs libXext), see below
@@ -88,6 +92,11 @@ libxvid and libmp3lame, `-c:v libxvid -c:a libmp3lame` works as well.
     make install-multi PREFIX=/usr/local
                             # tinyvid, tinyvid.sh, and links aviplay, mpegplay,
                             # mp4play and wmvplay to tinyvid (LINK="ln -f": hard links)
+
+The players as they were before mp4play and wmvplay: aviplay for AVI and
+QuickTime, mpegplay, and tinyvid with both (smaller than they were then):
+
+    make H264=0 VC1=0 AAC=0 WMAPRO=0 AVI_MOV=1 MULTI_WMV=0 aviplay mpegplay multi
 
 The two players in their own static binaries each carry their own copy of
 the C library code, Xlib and the shared player; tinyvid holds both with one
@@ -105,10 +114,14 @@ libmpeg2 0.5.1 and liba52 0.8.0, unmodified) by this Makefile with the same comp
 their `configure` scripts are not used (small `config.h` files in
 `third_party/config/` take their place). Plain C, no assembly, so the same
 tree builds for 32- and 64-bit. Unused code (the Xvid encoder, unused audio
-paths) is dropped by `--gc-sections`.
+paths) is dropped by `--gc-sections`. Of Xvid's decoder, tinyvid leaves out
+the colour conversions other than to the X formats it draws in (BGRA,
+RGB565, RGB555) and the postprocessing it never asks for, about 68 KB:
+three of Xvid's files are compiled with those names mapped to stubs in
+`xvid_trim.c`, Xvid's files unchanged (`make XVID_TRIM=0`: all of it).
 
-Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 384 KB, mp4play
-564 KB, wmvplay 648 KB, mpegplay 208 KB, tinyvid 904 KB (about 16 KB less each with
+Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 320 KB, mp4play
+500 KB, wmvplay 560 KB, mpegplay 208 KB, tinyvid 816 KB (about 16 KB less each with
 `SMALL_FONTS=1`). Of mp4play, the H.264 decoder is about 200 KB; of wmvplay,
 the WMV decoders about 250 KB (about 190 KB more in tinyvid, which shares
 FFmpeg's common parts with H.264). The options

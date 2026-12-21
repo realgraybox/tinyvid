@@ -869,16 +869,21 @@ static int avi_setup(const char *path)
 #endif
 #endif
 #ifndef WITH_H264
+#if !defined(NO_AVI) && !defined(TINYVID_MULTI)
+#define MOV_H264 "AVI_H264=1"           /* aviplay with AVI_MOV=1 */
+#else
+#define MOV_H264 "H264=1"
+#endif
 #if defined(WITH_AAC) && !defined(NO_MOV)
     /* built without H.264 (H264=0): MP4 films play their sound with a
      * black picture */
     if (avi.vcodec == VC_H264 && avi.mov)
-        fprintf(stderr, "%s: H.264 video (%.4s) was not compiled in (make H264=1); "
+        fprintf(stderr, "%s: H.264 video (%.4s) was not compiled in (make " MOV_H264 "); "
                 "sound only\n", path, (const char *)&avi.fourcc);
     else
 #endif
     if (avi.vcodec == VC_H264) {
-        fprintf(stderr, avi.mov ? "%s: H.264 video (%.4s) was not compiled in (make H264=1)\n"
+        fprintf(stderr, avi.mov ? "%s: H.264 video (%.4s) was not compiled in (make " MOV_H264 ")\n"
                                 : "%s: H.264 video (%.4s) was not compiled in (make AVI_H264=1)\n",
                 path, (const char *)&avi.fourcc);
         return -1;
@@ -2218,7 +2223,8 @@ const struct source aviplay_source = {
 };
 #endif
 
-#ifndef NO_MOV
+#if !defined(NO_MOV) && (defined(TINYVID_MULTI) || defined(NO_AVI))
+/* (aviplay with AVI_MOV=1 reads these files too, as aviplay) */
 static int mp4_probe(const uint8_t *b, int n, const char *path)
 {
     if (qt_is(b, n))
