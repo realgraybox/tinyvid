@@ -16,8 +16,10 @@ static binaries as well as with a current glibc.
     mpegplay    MPEG program streams: .mpg, .vob, VCD .dat with MPEG-1 or
                 MPEG-2 video; MPEG audio, AC3 and LPCM sound; MPEG-1/2
                 video streams (.m1v, .m2v)
-    tinyvid     optional: both in one program, which picks the player
-                for each file
+    mp4play     aviplay with H.264 video: MP4 films (.mp4, .m4v, .mov)
+                with AAC sound; FFmpeg 0.6's H.264 decoder, plain C
+    tinyvid     optional: all of them in one program, which picks the
+                player for each file
     tinyvid.sh  plays any video file with the best player found
 
 All players share the same window and keys: fullscreen, pause, frame step,
@@ -30,7 +32,7 @@ files in a row.
 | Player | Plays | Decoders | State |
 |---|---|---|---|
 | aviplay | AVI (OpenDML too) and QuickTime .mov / MP4 with MPEG-4 ASP, DivX 3 or MJPEG video | xvidcore, msmpeg4.c, minimp3, liba52, wmadec.c, aacdec.c, stb_image | done |
-| (MP4 films) | H.264 video in MP4 (AAC sound done: such files play their sound, with a black picture) | aacdec.c; H.264 from FFmpeg | in progress |
+| mp4play | the same, and H.264 video (MP4 films) | as aviplay, and FFmpeg 0.6.7's H.264 decoder | done |
 | mpegplay | MPEG-1/2 program streams (.mpg, .vob, .dat), video streams (.m1v, .m2v) | libmpeg2, liba52, minimp3 | done |
 
 Together they cover most legacy video files: AVI films of the Xvid/DivX
@@ -54,8 +56,8 @@ libxvid and libmp3lame, `-c:v libxvid -c:a libmp3lame` works as well.
 
 ## Building
 
-    make                    # both players, native build
-    make aviplay            # or one of them
+    make                    # all players, native build
+    make aviplay            # or one of them (aviplay, mpegplay, mp4play)
     make STATIC=1           # static build
     make CC=i386-linux-uclibc-gcc     # i386 / uclibc toolchains link static by default
     make MJPEG=1 MP2=1      # aviplay: Motion-JPEG and MPEG layer I/II sound
@@ -64,18 +66,19 @@ libxvid and libmp3lame, `-c:v libxvid -c:a libmp3lame` works as well.
     make DIVX3=0            # aviplay without DivX 3 video, ~20 KB less
     make WMA=0              # aviplay without WMA sound, ~20 KB less
     make AAC=0              # aviplay without AAC sound, ~24 KB less
+    make H264=0             # no mp4play, and no H.264 in tinyvid
     make XSHM=1             # MIT-SHM pictures (needs libXext), see below
     make SMALL_FONTS=1      # on-screen text from the small font only (~16 KB less)
     make AUDIO="oss"        # choose sound backends: pulse oss tinyalsa
     make DEBUG=1
     make sizes              # what each library/object adds to each player
     make release            # binary release archive of this build (RELEASING.md)
-    make install PREFIX=/usr/local      # aviplay, mpegplay, tinyvid.sh
+    make install PREFIX=/usr/local      # aviplay, mpegplay, mp4play, tinyvid.sh
 
-    make multi              # tinyvid: both players in one program
+    make multi              # tinyvid: all players in one program
     make install-multi PREFIX=/usr/local
-                            # tinyvid, tinyvid.sh, and links aviplay and
-                            # mpegplay to tinyvid (LINK="ln -f": hard links)
+                            # tinyvid, tinyvid.sh, and links aviplay, mpegplay
+                            # and mp4play to tinyvid (LINK="ln -f": hard links)
 
 The two players in their own static binaries each carry their own copy of
 the C library code, Xlib and the shared player; tinyvid holds both with one
@@ -95,8 +98,10 @@ their `configure` scripts are not used (small `config.h` files in
 tree builds for 32- and 64-bit. Unused code (the Xvid encoder, unused audio
 paths) is dropped by `--gc-sections`.
 
-Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 348 KB, mpegplay
-208 KB, tinyvid 420 KB (about 16 KB less each with `SMALL_FONTS=1`). `make sizes`
+Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 412 KB, mpegplay
+208 KB, mp4play 736 KB, tinyvid 812 KB (with H.264; about 16 KB less each with
+`SMALL_FONTS=1`). The H.264 decoder adds about 330 KB: mp4play is aviplay
+with it, so aviplay stays small where MP4 films are not needed. `make sizes`
 (or `make MAP=file.map` and `awk -f tools/mapsize.awk file.map`) shows where
 the bytes of your own build come from.
 
@@ -104,6 +109,7 @@ the bytes of your own build come from.
 
     aviplay  [-f] [-m] [-n] [-b sound] [-s seconds] [-v volume] file.avi ...
     mpegplay [-f] [-m] [-n] [-b sound] [-s seconds] [-v volume] file.mpg ...
+    mp4play  [-f] [-m] [-n] [-b sound] [-s seconds] [-v volume] file.mp4 ...
     tinyvid  [-f] [-m] [-n] [-b sound] [-s seconds] [-v volume] file ...
     tinyvid.sh [-t] file ...
 
@@ -198,13 +204,13 @@ progressive almost always.
 
 Not supported: MS-MPEG4 v1 and v2 (`MP41`, `MP42`), refused with a message;
 DTS sound. Other video
-codecs known by name (Cinepak, DV, Indeo, H.264, WMV, ...) are refused
+codecs known by name (Cinepak, DV, Indeo, WMV, ...) are refused
 with a message; unknown ones are tried as MPEG-4, as many MPEG-4 encoders
 used names of their own. In QuickTime files: the old QuickTime codecs
 (refused with a message), Vorbis sound (the picture plays without it),
-compressed movie headers. H.264 in QuickTime and MP4 files has no decoder
-yet: their sound plays, with a black picture. AAC coupling channels (very
-rare) play as silence.
+compressed movie headers. H.264 is mp4play's: aviplay plays the sound of
+such QuickTime and MP4 files with a black picture (and refuses H.264 AVI
+files). AAC coupling channels (very rare) play as silence.
 
 Known limits: interlaced (field-predicted) B-frames in MPEG-4 are not
 decoded right (Xvid reads them as frame-predicted; interlaced P-frames
@@ -233,6 +239,32 @@ write there. A reference movie, which only points to its media in another
 file (old Macs showed a Video CD's tracks as such .mov files) or at a URL
 (Apple's trailers), gets a message naming it: a VCD's `AVSEQ02.DAT` plays
 with mpegplay.
+
+## mp4play
+
+aviplay with an H.264 decoder: everything aviplay plays, and
+
+| | |
+|---|---|
+| files | MP4 and QuickTime (`.mp4`, `.m4v`, `.mov`) with H.264 (`avc1`); AVI with H.264 (`H264`, `X264`, `AVC1`, ...) |
+| video | H.264 Baseline, Main and High profile, 8-bit 4:2:0: CAVLC and CABAC, B-frames (pyramids too), weighted prediction, 8x8 transform, up to 16 reference frames, interlaced (field pictures and MBAFF), any picture size (cropped) |
+| sound | as aviplay; MP4 films have AAC |
+
+The decoder is FFmpeg 0.6.7's (`third_party/ffmpeg-0.6.7-h264`, the files
+it needs, unmodified), built as plain C without threads. Its pictures are
+FFmpeg's, byte for byte (the tests compare them), turned into RGB with the
+BT.709 colours of HD video (BT.601 for SD that says nothing). H.264 needs
+more CPU than MPEG-4 ASP: a 1280x536 film takes about 10 % of a 2 GHz
+core to decode, 1080p about 2.5 times that. Every picture is decoded,
+also when the player is behind (the pictures a B-frame needs come before
+it), so a machine too slow for a film falls behind more than with Xvid:
+`ffmpeg -i in.mp4 -vf scale=1280:-2 -c:a copy out.mp4` makes a smaller
+copy.
+
+Not supported: 10-bit and 4:2:2/4:4:4 H.264 (`Hi10P`, `Hi422`), HEVC/H.265
+(`hvc1`, `hev1`), Matroska files. ffmpeg makes copies mp4play plays:
+
+    ffmpeg -i in.mkv -c:v libx264 -crf 20 -pix_fmt yuv420p -c:a aac out.mp4
 
 ## mpegplay
 
@@ -341,7 +373,12 @@ races, runs some of it under AddressSanitizer, and prints how far apart
 picture and sound were and how often the sound ran dry. The sound each
 decoder gives is compared with ffmpeg's decoding of the same file
 (`SIM_DUMP`, `tests/snr.py`), and the bare video streams' times and jumps
-are checked, as are QuickTime files of each codec. `BIG=1 sh tests/run.sh`
+are checked, as are QuickTime files of each codec. The AAC decoder's
+sound and the H.264 decoder's pictures are compared with ffmpeg's
+(`tests/aacdump.c`, `tests/h264dump.c`), and mp4play's trace says which
+picture it showed when, so each one is checked to be the frame of its
+time, through jumps, frame steps and a machine too slow for the film.
+`BIG=1 sh tests/run.sh`
 also makes a 2.7 GB OpenDML file and
 plays it from its later parts. `tests/fakewm.c` is just enough of a window
 manager to test EWMH fullscreen.
@@ -358,11 +395,12 @@ manager to test EWMH fullscreen.
     aacdec.c      AAC-LC sound decoder, after FFmpeg's, LGPL-2.1+;
                   aactab.h: its tables, made by tools/gen_aactab.py
     vlc.h         bit reader and code tables for these decoders
+    h264dec.c     H.264 for mp4play: FFmpeg's decoder, pictures to RGB
     quicktime.c   QuickTime / MP4 movie headers into aviplay's chunk
                   lists (included by aviplay.c)
     mpegplay.c    MPEG program stream and video stream reading and
                   decoding (libmpeg2, liba52, MPEG audio, LPCM)
-    tinyvid.c     main() of tinyvid: both players in one program
+    tinyvid.c     main() of tinyvid: all players in one program
     tinyvid.sh    plays a file with the best player found
     video/        player.c, player.h: what all players share (window,
                   picture, on-screen text, keys, sound output, clock)
@@ -374,6 +412,9 @@ manager to test EWMH fullscreen.
                   quarter-pel interlaced P-frames
                   libmpeg2-0.5.1/, a52dec-0.8.0/: libmpeg2 and liba52, as
                   bundled in realgraybox/minidvdplayer, unmodified, GPL-2.0+
+                  ffmpeg-0.6.7-h264/: the files of FFmpeg 0.6.7 its H.264
+                  decoder needs (libavcodec, libavutil), unmodified,
+                  LGPL-2.1+
                   config/: the config.h files they are built with
                   minimp3.h from lieff/minimp3, CC0 (public domain)
                   stb_image.h v2.08 from nothings/stb, public domain
@@ -383,8 +424,8 @@ manager to test EWMH fullscreen.
     tests/        test scripts (sh tests/run.sh)
     tools/        mapsize.awk: size per library from a link map;
                   release.sh: packs a binary release (make release);
-                  gen_msmpeg4tab.py, gen_wmatab.py: make msmpeg4tab.h
-                  and wmatab.h
+                  gen_msmpeg4tab.py, gen_wmatab.py, gen_aactab.py: make
+                  msmpeg4tab.h, wmatab.h and aactab.h
     dist/         what a binary release carries besides the programs:
                   NOTICE, INSTALL, license texts
     VERSION, RELEASE_NOTES.md, RELEASING.md
@@ -395,7 +436,8 @@ The code written for tinyvid (aviplay.c, mpegplay.c, tinyvid.c, tinyvid.sh,
 video/, tests/, tools/) is under the zlib license, stated at the top of each file and in
 LICENSE. audio/ and xbmfont are zlib too (audio's TinyALSA part
 BSD-3-Clause), minimp3 and stb_image public domain. msmpeg4.c, wmadec.c,
-their headers and tables, ported from FFmpeg, are under the GNU LGPL
+aacdec.c, their headers and tables, ported from FFmpeg, h264dec.c and
+FFmpeg's own files in third_party/ffmpeg-0.6.7-h264 are under the GNU LGPL
 version 2.1 or later (vlc.h is zlib). Xvid, libmpeg2 and liba52 are under the GNU GPL version 2 or later,
 so the player binaries (built with them) are distributed under the GPL: a
 binary release comes with the GPL text and the source it was built from

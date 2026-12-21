@@ -216,7 +216,7 @@ qt qt_bframes.mov -c:v mpeg4 -q:v 3 -bf 2 -c:a pcm_s16be            # edit list:
 qt qt_mjpeg_u8.mov -c:v mjpeg -q:v 3 -c:a pcm_u8 -ac 1 -ar 11025
 qt iso_mp4v_mp3.mp4 -c:v mpeg4 -q:v 3 -c:a libmp3lame
 qt qt_vorbis.mov -c:v mpeg4 -vtag DIVX -q:v 3 -c:a libvorbis       # sound not played
-qt h264_aac.mp4 -c:v libx264 -c:a aac                               # AAC; H.264: no picture yet
+qt h264_aac.mp4 -c:v libx264 -c:a aac                               # AAC; H.264: mp4play's
 qt mp4v_aac_mono.mp4 -c:v mpeg4 -q:v 3 -c:a aac -ac 1 -ar 48000
 [ -f $C/h264_aac51.mp4 ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 \
     -f lavfi -i "aevalsrc=0.4*sin(440*2*PI*t)|0.3*sin(660*2*PI*t)|0.2*sin(300*2*PI*t)|0.1*sin(60*2*PI*t)|0.2*sin(800*2*PI*t)|0.2*sin(500*2*PI*t):s=48000:c=5.1" \
@@ -274,6 +274,77 @@ for f in $A/*.aac; do
     python3 tests/snr.py tests/dump.raw tests/ref.raw $ch
 done
 rm -f tests/dump.raw tests/ref.raw
+
+echo "== H.264 decoder (h264dec.c, FFmpeg 0.6.7's) alone: pictures as ffmpeg's"
+# H.264 decoding is exact: every picture must be ffmpeg's, byte for byte
+make -s mp4play-sim
+cc -I./third_party/config/ffmpeg -I./third_party/ffmpeg-0.6.7-h264 -I./video -o tests/h264dump \
+    tests/h264dump.c h264dec.c build/libh264.a -lm
+H=tests/clips/h264; mkdir -p $H
+h264() {  # h264 <name> <size> <x264 options...>: encode, decode both ways, compare
+    n=$1 s=$2; shift 2
+    [ -f $H/$n.mp4 ] || ffmpeg -v error -y -f lavfi -i "testsrc2=s=$s:r=24000/1001:d=3,noise=alls=8:allf=t" \
+        -c:v libx264 -pix_fmt yuv420p "$@" $H/$n.mp4
+    python3 tests/mp4samples.py $H/$n.mp4 tests/avcc.bin tests/frames.bin
+    printf '%s %s: ' $n $s; tests/h264dump tests/avcc.bin tests/frames.bin tests/out.yuv | tr '\n' ' '
+    ffmpeg -v error -y -i $H/$n.mp4 -f rawvideo -pix_fmt yuv420p tests/ref.yuv
+    cmp -s tests/out.yuv tests/ref.yuv && echo "identical to ffmpeg's" || echo "DIFFERENT from ffmpeg's"
+}
+h264 baseline 640x480 -profile:v baseline
+h264 main_bf3 1152x480 -profile:v main -bf 3 -b_strategy 2
+h264 high_film 1280x536 -profile:v high -b:v 1500k
+h264 high_wp 856x480 -x264-params b-pyramid=none:ref=5:weightp=2:weightb=1
+h264 cavlc 720x400 -profile:v high -coder 0
+h264 odd_1924 1924x1040 -preset veryfast
+h264 odd_1148 1148x480 -preset veryfast
+h264 odd_730 730x408 -preset veryfast
+h264 odd_1480 1480x620 -preset veryfast
+h264 paff 720x576 -flags +ildct -x264-params tff=1 -preset veryfast
+h264 mbaff 720x576 -flags +ildct+ilme -x264-params tff=1 -preset veryfast
+h264 level41_ref16 1280x720 -preset veryslow -refs 16 -x264-params level=4.1
+rm -f tests/avcc.bin tests/frames.bin tests/out.yuv
+
+echo "== mp4play: each picture shown at its time (its luma against ffmpeg's frame of that time)"
+[ -f $C/h264_film.mp4 ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=24000/1001 \
+    -f lavfi -i sine=frequency=1000:sample_rate=44100:beep_factor=4 -t 20 -c:v libx264 -g 48 -c:a aac $C/h264_film.mp4
+ffmpeg -v error -y -i $C/h264_film.mp4 -f rawvideo -pix_fmt yuv420p tests/ref.yuv
+[ -f $C/h264_noedts.mp4 ] || ffmpeg -v error -y -i $C/h264_film.mp4 -c copy -use_editlist 0 $C/h264_noedts.mp4
+for o in "" "-s 3.3" "-s 6.9"; do
+    echo "== h264_film.mp4 $o"
+    timeout 6 ./mp4play-sim $o $C/h264_film.mp4 2>tests/trace.txt || true
+    grep -v TRACE tests/trace.txt | grep -v SIM
+    python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
+    python3 tests/h264check.py tests/trace.txt tests/ref.yuv 320 240
+done
+echo "== h264_noedts.mp4 (no edit list: the decoder finds its delay)"
+timeout 6 ./mp4play-sim $C/h264_noedts.mp4 2>tests/trace.txt || true
+python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
+python3 tests/h264check.py tests/trace.txt tests/ref.yuv 320 240
+echo "== mp4play: pause, frame steps, jumps, click"
+./mp4play-sim -s 2 $C/h264_film.mp4 2>tests/trace.txt &
+PLAYER=$!
+sleep 2; tests/xkey key space; sleep 1; tests/xkey key period; tests/xkey key period; sleep 0.5
+tests/xkey key space; sleep 1.5; tests/xkey key Right; sleep 1.5; tests/xkey key Left; sleep 1
+tests/xkey click 100; sleep 1.5; tests/xkey key Home; sleep 1.5; tests/xkey key q
+wait $PLAYER || true
+python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
+python3 tests/h264check.py tests/trace.txt tests/ref.yuv 320 240
+if command -v taskset > /dev/null; then
+    echo "== mp4play on a slow machine: 1080p with a quarter of one CPU; behind, pictures"
+    echo "   are dropped (every sample is still decoded), but each one shown is right"
+    [ -f $C/slow_h264.mp4 ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=1920x1080:rate=24000/1001 \
+        -f lavfi -i sine=frequency=500:sample_rate=48000 -t 12 -c:v libx264 -preset fast -g 48 \
+        -c:a aac $C/slow_h264.mp4
+    ffmpeg -v error -y -i $C/slow_h264.mp4 -f rawvideo -pix_fmt yuv420p tests/ref.yuv
+    BUSY=
+    for i in 1 2 3; do taskset -c 0 sh -c 'while :; do :; done' & BUSY="$BUSY $!"; done
+    timeout 10 taskset -c 0 ./mp4play-sim $C/slow_h264.mp4 2> tests/trace.txt || true
+    kill $BUSY 2> /dev/null || true
+    wait $BUSY 2> /dev/null || true
+    python3 tests/analyse.py tests/trace.txt | grep '^seg 1'
+    python3 tests/h264check.py tests/trace.txt tests/ref.yuv 1920 1080
+fi
+rm -f tests/ref.yuv mp4play-sim
 
 echo "== interlaced Motion-JPEG (a JPEG a field, as capture cards): full height, woven"
 if [ ! -f $C/mjpeg_fields.avi ]; then
@@ -542,19 +613,21 @@ python3 tests/analyse.py tests/trace.txt | grep '^seg [1-9]'
 echo "AddressSanitizer errors: $(grep -c 'ERROR: AddressSanitizer' tests/trace.txt)"
 rm -rf mpegplay-sim build-asan
 
-echo "== tinyvid (both players in one program): a mixed list, and tinyvid.sh -t"
+echo "== tinyvid (all players in one program): a mixed list, and tinyvid.sh -t"
 make -s multi
 cp $M/vcd.mpg tests/clips/mpeg_named.avi
 printf 'not a film\n' > tests/clips/junk.txt
 ./tinyvid -n $C/dx50_pcm.avi tests/clips/mpeg_named.avi tests/clips/junk.txt $M/dvd_ac3.mpg \
-    $M/cif.m1v $C/ac3.avi 2>tests/trace.txt &
+    $M/cif.m1v $C/h264_film.mp4 $C/ac3.avi 2>tests/trace.txt &
 PLAYER=$!
-for i in 1 2 3 4; do sleep 1.5; tests/xkey key n; done; sleep 1.5; tests/xkey key q
+for i in 1 2 3 4 5; do sleep 1.5; tests/xkey key n; done; sleep 1.5; tests/xkey key q
 wait $PLAYER || true
 cat tests/trace.txt
 mkdir -p tests/bin
 ln -sf ../../tinyvid tests/bin/mpegplay
 PATH=$PWD/tests/bin:/usr/bin:/bin timeout 3 sh tinyvid.sh -t $M/vcd.dat || true
+ln -sf ../../tinyvid tests/bin/mp4play       # tinyvid run as mp4play
+PATH=$PWD/tests/bin:/usr/bin:/bin timeout 3 sh tinyvid.sh -t $C/h264_film.mp4 || true
 echo "== tinyvid.sh: a file tinyvid can't play gets the ffmpeg command"
 ln -sf ../../tinyvid tests/bin/tinyvid
 PATH=$PWD/tests/bin:/usr/bin:/bin timeout 3 sh tinyvid.sh -t tests/clips/junk.txt || true

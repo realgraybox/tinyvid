@@ -22,7 +22,8 @@
 /*
  * tinyvid - all tinyvid players in one program (make multi).
  *
- *   aviplay file.avi ...      (tinyvid run through a link of that name)
+ *   aviplay file.avi ...      (tinyvid run through a link of that name;
+ *                             mp4play too, built with H264=1)
  *   tinyvid aviplay file ...  that player
  *   tinyvid file ...          each file with the player for it, AVI and
  *                             MPEG files mixed in one window
@@ -41,6 +42,17 @@ extern const struct source aviplay_source, mpegplay_source;
 static const struct source *const all[] = { &aviplay_source, &mpegplay_source };
 #define NALL ((int)(sizeof(all) / sizeof(all[0])))
 
+/* Names tinyvid answers to: the players, and mp4play (aviplay with its
+ * H.264 decoder, which tinyvid's aviplay has) */
+#ifdef WITH_H264
+extern const struct source mp4play_source;
+static const struct source *const names[] = { &aviplay_source, &mpegplay_source,
+                                              &mp4play_source };
+#else
+#define names all
+#endif
+#define NNAMES ((int)(sizeof(names) / sizeof(names[0])))
+
 static const char *base_name(const char *path)
 {
     const char *s = strrchr(path, '/');
@@ -50,9 +62,9 @@ static const char *base_name(const char *path)
 static const struct source *by_name(const char *name)
 {
     int i;
-    for (i = 0; i < NALL; i++)
-        if (strcmp(name, all[i]->name) == 0)
-            return all[i];
+    for (i = 0; i < NNAMES; i++)
+        if (strcmp(name, names[i]->name) == 0)
+            return names[i];
     return NULL;
 }
 

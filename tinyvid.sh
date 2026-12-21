@@ -28,12 +28,14 @@
 # The files play one after another; quitting one goes on to the next.
 #
 # The player for each file is the first one found:
-#   .avi .divx .mov .qt        mpv, mplayer, ffplay, aviplay, tinyvid
+#   .avi .divx                 mpv, mplayer, ffplay, aviplay, tinyvid
+#   .mp4 .m4v .mov .qt         mpv, mplayer, ffplay, mp4play (else aviplay), tinyvid
 #   .mpg .mpeg .vob .dat .m2v ...   mpv, mplayer, ffplay, mpegplay, tinyvid
-#   others (.mp4 .mkv ...)     mpv, mplayer, ffplay, tinyvid
-# aviplay, mpegplay and tinyvid (both in one program) are the small
-# players from tinyvid (https://github.com/realgraybox/tinyvid), for
-# machines that have none of the others; tinyvid looks at the file's
+#   others (.mkv ...)          mpv, mplayer, ffplay, tinyvid
+# aviplay, mpegplay, mp4play (aviplay with H.264) and tinyvid (all in one
+# program) are the small players from tinyvid
+# (https://github.com/realgraybox/tinyvid), for machines that have none of
+# the others; tinyvid looks at the file's
 # first bytes, so it also plays AVI or MPEG files with other names.
 # When one of these can't play a file, the ffmpeg command that makes a
 # copy it can play is printed.
@@ -85,7 +87,8 @@ for f in "$@"; do
     continue
   fi
   case $(printf '%s' "$f" | tr 'A-Z' 'a-z') in
-    *.avi|*.divx|*.mov|*.qt) p=aviplay ;;
+    *.avi|*.divx) p=aviplay ;;
+    *.mp4|*.m4v|*.mov|*.qt) p=mp4play; have mp4play || p=aviplay ;;
     *.mpg|*.mpeg|*.mpe|*.vob|*.dat|*.m2p|*.vro|*.m1v|*.m2v|*.mpv) p=mpegplay ;;
     *) p= ;;
   esac

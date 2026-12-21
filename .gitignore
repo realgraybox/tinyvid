@@ -7,6 +7,9 @@
 *.o
 tests/xkey
 tests/aacdump
+tests/h264dump
+/mp4play
+/mp4play-sim
 tests/trace.txt
 tests/fakewm
 tests/wm.txt

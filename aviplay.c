@@ -661,19 +661,21 @@ static int avi_setup(const char *path)
         return -1;
     }
 #endif
+#ifndef WITH_H264
 #if defined(WITH_AAC) && !defined(NO_MOV)
-    /* Until there is an H.264 decoder: MP4 films play with their sound
-     * and a black picture */
+    /* aviplay has no H.264 decoder (mp4play has): MP4 films play their
+     * sound with a black picture */
     if (avi.vcodec == VC_H264 && avi.mov)
-        fprintf(stderr, "%s: H.264 video (%.4s) is not supported yet, sound only\n",
+        fprintf(stderr, "%s: H.264 video (%.4s): mp4play plays it; sound only here\n",
                 path, (const char *)&avi.fourcc);
     else
 #endif
     if (avi.vcodec == VC_H264) {
-        fprintf(stderr, "%s: H.264 video (%.4s) is not supported\n",
+        fprintf(stderr, "%s: H.264 video (%.4s): mp4play plays it\n",
                 path, (const char *)&avi.fourcc);
         return -1;
     }
+#endif
     if (avi.vcodec == VC_OTHER || (avi.vcodec == VC_NONE && avi.mov)) {
         fprintf(stderr, "%s: video codec '%.4s' is not supported\n",
                 path, (const char *)&avi.fourcc);
@@ -796,6 +798,8 @@ static int avi_setup(const char *path)
 static struct {
     void    *xvid;
     void    *divx3;                 /* ms_dec */
+    void    *h264;                  /* h264_dec */
+    int      par_n, par_d;          /* H.264: the pixel aspect shown */
     int      late;                  /* this frame won't be shown: no picture */
     uint8_t *buf;                   /* compressed frame (+ padding) */
     int      next;                  /* next chunk to decode */
@@ -1065,20 +1069,96 @@ static int divx3_decode(const uint8_t *bs, int len)
 #define divx3_close() ((void)0)
 #endif
 
+#ifdef WITH_H264
+#include "h264dec.h"
+
+/* MP4: the 'avcC' record; AVI: none (the parameter sets are in the
+ * frames). The pictures come out the file's reordering delay late, as
+ * its edit list says (or later, if the stream says it needs more). */
+static int h264_open(void)
+{
+    if (!(V.h264 = h264_create(avi.v_extra, avi.v_extra_len, avi.v_delay))) {
+        msg("cannot start the H.264 decoder\n");
+        return -1;
+    }
+    return 0;
+}
+
+/* Chunk i (or past the last chunk: the delayed pictures) */
+static int h264_frame(int i, const uint8_t *bs, int len)
+{
+    h264_pic p;
+    int n, d;
+
+    if (V.discont) {
+        h264_reset(V.h264);
+        V.discont = 0;
+    }
+    /* Every sample is decoded in full, also when behind: a picture
+     * decoded now may be shown later (B-frames), and the player may show
+     * a picture it was late for */
+    if (!h264_decode(V.h264, i < avi.v.n ? bs : NULL, i < avi.v.n ? len : 0, &p))
+        return 0;
+    if ((n = h264_delay(V.h264)) > avi.v_delay)
+        avi.v_delay = n;
+    if (!VF.buf || V.late)
+        return 0;
+    if (p.width != VI.width || p.height != VI.height)
+        vid_set_size(p.width, p.height);
+    h264_par(V.h264, &n, &d);
+    if (n != V.par_n || d != V.par_d) {
+        V.par_n = n;
+        V.par_d = d;
+        if (n != d)
+            vid_set_aspect((double)p.width * n / ((double)p.height * d));
+        else
+            vid_set_aspect(avi_aspect());
+    }
+    VF.interlaced = p.interlaced;
+    h264_to_rgb(&p, VF.buf, VF.stride, VF.format);
+#ifdef TINYVID_TRACE
+    {   /* tests: which picture is shown as which frame (its luma's CRC-32) */
+        static uint32_t tab[256];
+        uint32_t crc = 0xFFFFFFFFu;
+        int x, y, k;
+        if (!tab[1])
+            for (x = 0; x < 256; x++) {
+                uint32_t c = (uint32_t)x;
+                for (k = 0; k < 8; k++)
+                    c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+                tab[x] = c;
+            }
+        for (y = 0; y < p.height; y++)
+            for (x = 0; x < p.width; x++)
+                crc = tab[(crc ^ p.y[(size_t)y * p.ystride + x]) & 255] ^ (crc >> 8);
+        fprintf(stderr, "TRACE h264 frame %d luma %08x\n", i - avi.v_delay, (unsigned)(crc ^ 0xFFFFFFFFu));
+    }
+#endif
+    return 1;
+}
+#endif
+
 /* Decode video chunk i into VF. Returns 1 if it holds a new picture.
  * Before the picture buffers exist, only the stream headers are read. */
 static int video_decode(int i)
 {
-    const chunk_t *c = &avi.v.c[i];
+    const chunk_t *c;
 
+#ifdef WITH_H264
+    if (avi.vcodec == VC_H264 && i >= avi.v.n)
+        return h264_frame(i, NULL, 0);
+#endif
+    c = &avi.v.c[i];
     if (!c->size)
         return 0;                   /* dropped frame: repeat the last one */
-    if (avi.vcodec == VC_H264) {    /* no decoder yet: a black picture */
+#ifndef WITH_H264
+    if (avi.vcodec == VC_H264) {    /* no decoder here: a black picture */
         if (!VF.buf || V.late)
             return 0;
         memset(VF.buf, 0, (size_t)VF.stride * VI.height);
         return 1;
     }
+#endif
     if (seek_to(avi.f, c->pos) != 0 ||
         fread(V.buf, 1, c->size, avi.f) != c->size)
         return 0;
@@ -1090,6 +1170,10 @@ static int video_decode(int i)
 #endif
     if (avi.vcodec == VC_DIVX3)
         return divx3_decode(V.buf, (int)c->size);
+#ifdef WITH_H264
+    if (avi.vcodec == VC_H264)
+        return h264_frame(i, V.buf, (int)c->size);
+#endif
     return xvid_feed(V.buf, (int)c->size);
 }
 
@@ -1099,6 +1183,10 @@ static int video_open(void)
     xvid_dec_create_t dc;
 
     V.buf = xrealloc(NULL, (size_t)avi.v.max + 64);
+#ifdef WITH_H264
+    if (avi.vcodec == VC_H264)
+        return h264_open();
+#endif
     if (avi.vcodec != VC_MPEG4 && avi.vcodec != VC_DIVX3)
         return 0;
 
@@ -1135,6 +1223,9 @@ static void video_close(void)
         xvid_decore(V.xvid, XVID_DEC_DESTROY, NULL, NULL);
     if (V.divx3)
         divx3_close();
+#ifdef WITH_H264
+    h264_destroy(V.h264);
+#endif
     free(V.buf);
     memset(&V, 0, sizeof(V));
 }
@@ -1197,9 +1288,13 @@ static double avi_seek(double t, double from)
 static int avi_video(double *pts)
 {
     double t;
-    int r;
+    int r, end = avi.v.n;
 
-    if (V.next >= avi.v.n)
+#ifdef WITH_H264
+    if (avi.vcodec == VC_H264)      /* then the pictures the decoder holds */
+        end += avi.v_delay;
+#endif
+    if (V.next >= end)
         return -1;
     t = (V.next - avi.v_delay) / avi.fps;
     if (t < VF.skip_before) {
@@ -1764,7 +1859,7 @@ static int avi_probe(const uint8_t *b, int n, const char *path)
 #ifndef NO_MOV
     if (qt_is(b, n))
         return 2;
-    return has_extension(path, ".avi .divx .mov .qt") ? 1 : 0;
+    return has_extension(path, ".avi .divx .mov .qt .mp4 .m4v") ? 1 : 0;
 #else
     return has_extension(path, ".avi .divx") ? 1 : 0;
 #endif
@@ -1774,10 +1869,23 @@ static int avi_probe(const uint8_t *b, int n, const char *path)
 static
 #endif
 const struct source aviplay_source = {
+#if defined(WITH_H264) && !defined(TINYVID_MULTI)
+    "mp4play", "file.mp4",
+#else
     "aviplay", "file.avi",
+#endif
     avi_open_all, avi_close_all, avi_video, avi_seek,
     avi_audio_seek, avi_audio_read, avi_probe,
 };
+
+#if defined(WITH_H264) && defined(TINYVID_MULTI)
+/* tinyvid run as mp4play: the same player under that name */
+const struct source mp4play_source = {
+    "mp4play", "file.mp4",
+    avi_open_all, avi_close_all, avi_video, avi_seek,
+    avi_audio_seek, avi_audio_read, avi_probe,
+};
+#endif
 
 #ifndef TINYVID_MULTI               /* in tinyvid, tinyvid.c has main() */
 int main(int argc, char **argv)

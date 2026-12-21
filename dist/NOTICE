@@ -1,6 +1,6 @@
 tinyvid - notices for the binaries
 
-The programs aviplay, mpegplay and tinyvid are built from the tinyvid
+The programs aviplay, mpegplay, mp4play and tinyvid are built from the tinyvid
 source and the code listed below. Because Xvid, libmpeg2 and liba52 are
 under the GNU General Public License, the programs as a whole are
 distributed under the GNU GPL, version 2 or later (licenses/GPL-2.txt).
@@ -49,6 +49,19 @@ wmadec.c (WMA v1/v2 sound decoder; aviplay, unless built with WMA=0)
     tables: Copyright (c) 2002 The FFmpeg Project; the port (C) 2026
     M. Glargaard. GNU Lesser General Public License 2.1 or later
     (licenses/LGPL-2.1.txt).
+
+aacdec.c (AAC-LC sound decoder; aviplay, unless built with AAC=0)
+    After FFmpeg 0.5's AAC decoder, with its tables: Copyright (c)
+    2005-2006 Oded Shimon, (c) 2006-2007 Maxim Gavrilov; this version
+    (C) 2026 M. Glargaard. GNU Lesser General Public License 2.1 or later
+    (licenses/LGPL-2.1.txt).
+
+FFmpeg 0.6.7 (H.264 video decoder: libavcodec and libavutil, the files it
+needs, unmodified; mp4play and tinyvid, unless built with H264=0)
+    Copyright (c) 2000-2010 the FFmpeg developers (see CREDITS in
+    third_party/ffmpeg-0.6.7-h264). GNU Lesser General Public License 2.1
+    or later (licenses/LGPL-2.1.txt). h264dec.c, which uses it, (C) 2026
+    M. Glargaard, the same license.
 
 libmpeg2 0.5.1 (MPEG-1/2 video decoder; mpegplay)
     Copyright (C) 2000-2003 Michel Lespinasse, (C) 1999-2000 Aaron Holtzman
