@@ -216,25 +216,65 @@ qt qt_bframes.mov -c:v mpeg4 -q:v 3 -bf 2 -c:a pcm_s16be            # edit list:
 qt qt_mjpeg_u8.mov -c:v mjpeg -q:v 3 -c:a pcm_u8 -ac 1 -ar 11025
 qt iso_mp4v_mp3.mp4 -c:v mpeg4 -q:v 3 -c:a libmp3lame
 qt qt_vorbis.mov -c:v mpeg4 -vtag DIVX -q:v 3 -c:a libvorbis       # sound not played
-qt h264_aac.mp4 -c:v libx264 -c:a aac                               # refused
+qt h264_aac.mp4 -c:v libx264 -c:a aac                               # AAC; H.264: no picture yet
+qt mp4v_aac_mono.mp4 -c:v mpeg4 -q:v 3 -c:a aac -ac 1 -ar 48000
+[ -f $C/h264_aac51.mp4 ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 \
+    -f lavfi -i "aevalsrc=0.4*sin(440*2*PI*t)|0.3*sin(660*2*PI*t)|0.2*sin(300*2*PI*t)|0.1*sin(60*2*PI*t)|0.2*sin(800*2*PI*t)|0.2*sin(500*2*PI*t):s=48000:c=5.1" \
+    -t 10 -c:v libx264 -c:a aac -b:a 384k -movflags faststart $C/h264_aac51.mp4
 for f in qt_twos.mov qt_divx_sowt.mov qt_ulaw.mov qt_ima4.mov qt_mp3.mov qt_ac3.mov \
-         qt_bframes.mov qt_mjpeg_u8.mov iso_mp4v_mp3.mp4 qt_vorbis.mov h264_aac.mp4; do
+         qt_bframes.mov qt_mjpeg_u8.mov iso_mp4v_mp3.mp4 qt_vorbis.mov h264_aac.mp4 \
+         mp4v_aac_mono.mp4 h264_aac51.mp4; do
     echo "== $f"
     rm -f tests/dump.raw
     SIM_DUMP=tests/dump.raw timeout 12 tests/bin/aviplay-mjpeg-sim $C/$f 2>tests/trace.txt || true
     grep -v TRACE tests/trace.txt | grep -v SIM
     if [ -s tests/dump.raw ]; then
         ch=$(ffprobe -v error -select_streams a:0 -show_entries stream=channels -of csv=p=0 $C/$f | tr -d ,)
-        ffmpeg -v error -y -i $C/$f -vn -f s16le tests/ref.raw
+        ac=; [ "$ch" -gt 2 ] && { ac="-ac 2"; ch=2; }   # 5.1: ffmpeg's own stereo mixdown
+        ffmpeg -v error -y -i $C/$f -vn $ac -f s16le tests/ref.raw
         python3 tests/snr.py tests/dump.raw tests/ref.raw $ch
     fi
     python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0' || true
 done
-for f in qt_ima4.mov qt_bframes.mov qt_mjpeg_u8.mov; do
+for f in qt_ima4.mov qt_bframes.mov qt_mjpeg_u8.mov h264_aac51.mp4; do
     echo "== $f: from 4.5 s"
     timeout 4 tests/bin/aviplay-mjpeg-sim -s 4.5 $C/$f 2>tests/trace.txt || true
     python3 tests/analyse.py tests/trace.txt
 done
+echo "== AAC decoder (aacdec.c) alone: ADTS streams against ffmpeg's decoding"
+# all of AAC-LC's tools: short windows, M/S, intensity, PNS, TNS; sampling
+# rates with their own band tables; 5.1 mixed down. fdkaac and faac, if
+# there, make KBD windows and other choices than ffmpeg's encoder.
+cc -O2 -o tests/aacdump tests/aacdump.c aacdec.c -lm
+A=tests/clips/aac; mkdir -p $A
+ST="aevalsrc=0.3*sin(440*2*PI*t)+0.1*sin(3000*2*PI*t)*sin(t)+0.3*(random(0)-0.5)*lt(mod(t\\,0.37)\\,0.01)+0.05*(random(1)-0.5)|0.25*sin(554*2*PI*t)+0.1*sin(3000*2*PI*t)*cos(t)+0.3*(random(2)-0.5)*lt(mod(t\\,0.29)\\,0.008)+0.05*(random(3)-0.5):s=48000:c=stereo"
+S51="aevalsrc=0.4*sin(440*2*PI*t)+0.2*(random(0)-0.5)*lt(mod(t\\,0.3)\\,0.01)|0.3*sin(660*2*PI*t)|0.2*sin(300*2*PI*t)|0.1*sin(60*2*PI*t)|0.2*sin(800*2*PI*t)+0.05*(random(1)-0.5)|0.2*sin(500*2*PI*t):s=48000:c=5.1"
+aac() { n=$1; shift; [ -f $A/$n.aac ] || ffmpeg -v error -y -f lavfi -i "$ST" -t 10 -c:a aac "$@" $A/$n.aac; }
+aac st160 -b:a 160k
+aac st48_tools -b:a 48k -aac_is 1 -aac_pns 1 -aac_tns 1
+aac st44 -b:a 128k -ar 44100
+aac st32k -b:a 64k -ar 32000
+aac st24k -b:a 32k -ar 24000
+aac st16k_ms -b:a 24k -ar 16000 -aac_ms 1
+aac st96k -b:a 256k -ar 96000
+aac mono -b:a 64k -ac 1
+[ -f $A/s51.aac ] || ffmpeg -v error -y -f lavfi -i "$S51" -t 8 -c:a aac -b:a 384k $A/s51.aac
+if command -v fdkaac >/dev/null; then
+    [ -f $A/st.wav ] || ffmpeg -v error -y -f lavfi -i "$ST" -t 10 $A/st.wav
+    [ -f $A/s51.wav ] || ffmpeg -v error -y -f lavfi -i "$S51" -t 8 $A/s51.wav
+    [ -f $A/fdk128.aac ] || fdkaac -S -f 2 -b 128 $A/st.wav -o $A/fdk128.aac
+    [ -f $A/fdk_vbr.aac ] || fdkaac -S -f 2 -m 2 $A/st.wav -o $A/fdk_vbr.aac
+    [ -f $A/fdk51.aac ] || fdkaac -S -f 2 -b 384 $A/s51.wav -o $A/fdk51.aac
+fi
+for f in $A/*.aac; do
+    printf "%s: " "$(basename $f)"
+    tests/aacdump $f tests/dump.raw 2>&1 | tail -1 | tr '\n' ' '
+    ffmpeg -v error -y -i $f -ac 2 -f s16le tests/ref.raw
+    case $f in */mono.aac) ffmpeg -v error -y -i $f -f s16le tests/ref.raw; ch=1;; *) ch=2;; esac
+    python3 tests/snr.py tests/dump.raw tests/ref.raw $ch
+done
+rm -f tests/dump.raw tests/ref.raw
+
 echo "== interlaced Motion-JPEG (a JPEG a field, as capture cards): full height, woven"
 if [ ! -f $C/mjpeg_fields.avi ]; then
     mkdir -p tests/fields

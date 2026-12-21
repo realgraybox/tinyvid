@@ -10,9 +10,9 @@ beyond Xlib. Sound goes through [audio](https://github.com/realgraybox/audio)
 picture and sound stay together. They build with gcc 3.4 and uClibc as small
 static binaries as well as with a current glibc.
 
-    aviplay     AVI of any size (OpenDML too) and QuickTime .mov: Xvid,
+    aviplay     AVI of any size (OpenDML too), QuickTime .mov and MP4: Xvid,
                 DivX 4/5 (MPEG-4 ASP), DivX 3, Motion-JPEG; MP3, MP2, AC3, WMA,
-                PCM, u-law/A-law, IMA/MS ADPCM and Apple IMA4 sound
+                AAC-LC, PCM, u-law/A-law, IMA/MS ADPCM and Apple IMA4 sound
     mpegplay    MPEG program streams: .mpg, .vob, VCD .dat with MPEG-1 or
                 MPEG-2 video; MPEG audio, AC3 and LPCM sound; MPEG-1/2
                 video streams (.m1v, .m2v)
@@ -29,7 +29,8 @@ files in a row.
 
 | Player | Plays | Decoders | State |
 |---|---|---|---|
-| aviplay | AVI (OpenDML too) and QuickTime .mov with MPEG-4 ASP, DivX 3 or MJPEG video | xvidcore, msmpeg4.c, minimp3, liba52, wmadec.c, stb_image | done |
+| aviplay | AVI (OpenDML too) and QuickTime .mov / MP4 with MPEG-4 ASP, DivX 3 or MJPEG video | xvidcore, msmpeg4.c, minimp3, liba52, wmadec.c, aacdec.c, stb_image | done |
+| (MP4 films) | H.264 video in MP4 (AAC sound done: such files play their sound, with a black picture) | aacdec.c; H.264 from FFmpeg | in progress |
 | mpegplay | MPEG-1/2 program streams (.mpg, .vob, .dat), video streams (.m1v, .m2v) | libmpeg2, liba52, minimp3 | done |
 
 Together they cover most legacy video files: AVI films of the Xvid/DivX
@@ -40,7 +41,7 @@ deinterlacing, `tinyvid.sh`, the single `tinyvid` program.
 
 Being considered: MPEG-TS (`.ts`, `.m2t`) with MPEG-2 video.
 
-Not planned: H.264/AAC (.mp4, .mkv, most .mov since about 2008), WMV and ASF files (.wmv, .asf),
+Not planned: Matroska (.mkv), HEVC/H.265, HE-AAC's SBR part, WMV and ASF files (.wmv, .asf),
 Flash video (.flv), Ogg Theora (.ogv), MS-MPEG4 v1/v2 (`MP41`, `MP42`), the old
 QuickTime codecs (Sorenson, Cinepak). ffmpeg converts such files to AVI or
 MPEG that these players play (tinyvid.sh prints the command when they
@@ -62,6 +63,7 @@ libxvid and libmp3lame, `-c:v libxvid -c:a libmp3lame` works as well.
     make MOV=0              # aviplay without QuickTime files, ~8 KB less
     make DIVX3=0            # aviplay without DivX 3 video, ~20 KB less
     make WMA=0              # aviplay without WMA sound, ~20 KB less
+    make AAC=0              # aviplay without AAC sound, ~24 KB less
     make XSHM=1             # MIT-SHM pictures (needs libXext), see below
     make SMALL_FONTS=1      # on-screen text from the small font only (~16 KB less)
     make AUDIO="oss"        # choose sound backends: pulse oss tinyalsa
@@ -183,7 +185,7 @@ progressive almost always.
 | | |
 |---|---|
 | files | AVI, and OpenDML (AVI 2.0) of any size: films over 1 GB, captures |
-| | QuickTime `.mov` (and MP4 with these codecs); not with `make MOV=0` |
+| | QuickTime `.mov` and MP4; not with `make MOV=0` |
 | video | MPEG-4 ASP: Xvid, DivX 4/5, FMP4 (B-frames, packed bitstreams, quarter-pel and GMC too) |
 | | DivX 3 / MS-MPEG4 v3 (`DIV3`, `MP43`, `DIV4`, `DIV5`, `DIV6`, `AP41`, ...); not with `make DIVX3=0` |
 | | Motion-JPEG with `make MJPEG=1`, interlaced too (a JPEG a field: capture cards, `mjpa`), and without Huffman tables in the frames ("AVI1") |
@@ -191,15 +193,18 @@ progressive almost always.
 | | WMA v1 and v2 (Windows Media Audio, `0x160`, `0x161`: DivX 3 films); not with `make WMA=0` |
 | | uncompressed PCM 8/16 bit, u-law, A-law, IMA ADPCM, Microsoft ADPCM |
 | | QuickTime: PCM (`twos`, `sowt`, `raw `, `lpcm`), Apple IMA4 (`ima4`) |
+| | QuickTime and MP4: AAC-LC, mono to 7.1 (mixed down to stereo; HE-AAC plays its core without SBR); not with `make AAC=0` |
 | | MPEG-1/2 Layer I/II with `make MP2=1` |
 
 Not supported: MS-MPEG4 v1 and v2 (`MP41`, `MP42`), refused with a message;
 DTS sound. Other video
 codecs known by name (Cinepak, DV, Indeo, H.264, WMV, ...) are refused
 with a message; unknown ones are tried as MPEG-4, as many MPEG-4 encoders
-used names of their own. In QuickTime files: H.264 and the old QuickTime
-codecs (refused with a message), AAC and Vorbis sound (the picture plays
-without it), compressed movie headers.
+used names of their own. In QuickTime files: the old QuickTime codecs
+(refused with a message), Vorbis sound (the picture plays without it),
+compressed movie headers. H.264 in QuickTime and MP4 files has no decoder
+yet: their sound plays, with a black picture. AAC coupling channels (very
+rare) play as silence.
 
 Known limits: interlaced (field-predicted) B-frames in MPEG-4 are not
 decoded right (Xvid reads them as frame-predicted; interlaced P-frames
@@ -350,7 +355,9 @@ manager to test EWMH fullscreen.
                   FFmpeg's by tools/gen_msmpeg4tab.py
     wmadec.c      WMA v1/v2 sound decoder, a port of FFmpeg's, LGPL-2.1+;
                   wmatab.h: its tables, made by tools/gen_wmatab.py
-    vlc.h         bit reader and code tables for these two decoders
+    aacdec.c      AAC-LC sound decoder, after FFmpeg's, LGPL-2.1+;
+                  aactab.h: its tables, made by tools/gen_aactab.py
+    vlc.h         bit reader and code tables for these decoders
     quicktime.c   QuickTime / MP4 movie headers into aviplay's chunk
                   lists (included by aviplay.c)
     mpegplay.c    MPEG program stream and video stream reading and

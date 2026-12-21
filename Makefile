@@ -23,6 +23,7 @@
 #   make AC3=0                aviplay: no AC3 sound (liba52, ~25 KB less;
 #                             mpegplay always has it)
 #   make MOV=0                aviplay: no QuickTime (.mov) files
+#   make AAC=0                aviplay: no AAC sound (MP4 films), ~24 KB less
 #   make SMALL_FONTS=1        on-screen text from the 6x13 font only (~17 KB
 #                             smaller; large screens get it scaled up)
 #   make XSHM=1               MIT-SHM pictures (needs libXext): pictures cost
@@ -55,6 +56,7 @@ WMA     ?= 1
 MP2     ?= 0
 AC3     ?= 1
 MOV     ?= 1
+AAC     ?= 1
 XSHM    ?= 0
 SMALL_FONTS ?= 0
 DEBUG   ?= 0
@@ -114,6 +116,10 @@ endif
 ifeq ($(MP2),1)
     CPPFLAGS += -DWITH_MP2
 endif
+ifeq ($(AAC),1)
+    CPPFLAGS += -DWITH_AAC
+    AVI_CODECS += $(O)/aacdec.o
+endif
 ifneq ($(AC3),1)
     CPPFLAGS += -DNO_AC3
 endif
@@ -143,7 +149,7 @@ LDLIBS += $(X11_EXT) $(X11_LIBS) -lm
 
 # The options of this build, kept in $(O)/config: when they change, every
 # object is rebuilt (make STATIC=1 after make, or make release MJPEG=1 ...).
-CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(DIVX3)|$(WMA)|$(MP2)|$(AC3)|$(MOV)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
+CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(DIVX3)|$(WMA)|$(MP2)|$(AC3)|$(MOV)|$(AAC)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
 CONFIG_STAMP = $(O)/config
 $(shell mkdir -p $(O); echo '$(subst ','',$(CONFIG))' > $(O)/config.new; \
         if cmp -s $(O)/config.new $(O)/config; then rm -f $(O)/config.new; \
@@ -191,7 +197,7 @@ $(O)/video/player.o: video/player.c video/player.h audio/audio.h third_party/xbm
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
-$(O)/aviplay.o: aviplay.c quicktime.c msmpeg4.h wmadec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
+$(O)/aviplay.o: aviplay.c quicktime.c msmpeg4.h wmadec.h aacdec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(AVI_INC) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
 $(O)/mpegplay.o: mpegplay.c video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP) | $(O)
@@ -226,7 +232,7 @@ tinyvid: $(O)/tinyvid.o $(O)/multi/aviplay.o $(AVI_CODECS) $(O)/multi/mpegplay.o
 $(O)/tinyvid.o: tinyvid.c video/player.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
-$(O)/multi/aviplay.o: aviplay.c quicktime.c msmpeg4.h wmadec.h video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP)
+$(O)/multi/aviplay.o: aviplay.c quicktime.c msmpeg4.h wmadec.h aacdec.h video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(AVI_INC) -DTINYVID_MULTI $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
@@ -247,6 +253,10 @@ $(O)/msmpeg4.o: msmpeg4.c msmpeg4.h msmpeg4tab.h vlc.h $(CONFIG_STAMP) | $(O)
 # sin, sqrt, pow, floor); gcc would make some cosf, sqrtf or sincos, which
 # an older uClibc has not
 $(O)/wmadec.o: wmadec.c wmadec.h wmatab.h vlc.h $(CONFIG_STAMP) | $(O)
+	$(CC) $(BASE) $(CFLAGS) -fno-builtin -c -o $@ $<
+
+# AAC decoder: the same (sin, cos, sqrt, pow, ldexp)
+$(O)/aacdec.o: aacdec.c aacdec.h aactab.h vlc.h $(CONFIG_STAMP) | $(O)
 	$(CC) $(BASE) $(CFLAGS) -fno-builtin -c -o $@ $<
 
 $(O)/xvid/%.o: third_party/xvidcore/src/%.c $(CONFIG_STAMP)
@@ -281,7 +291,7 @@ SHA256SUM ?= sha256sum
 release: $(PLAYERS) tinyvid
 	@VERSION="$(VERSION)" CC="$(CC)" O="$(O)" STATIC="$(STATIC)" UPX="$(UPX)" \
 	 SHA256SUM="$(SHA256SUM)" CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)" \
-	 OPTIONS="STATIC=$(STATIC) XSHM=$(XSHM) MJPEG=$(MJPEG) DIVX3=$(DIVX3) WMA=$(WMA) MP2=$(MP2) AC3=$(AC3) MOV=$(MOV) SMALL_FONTS=$(SMALL_FONTS) AUDIO=$(strip $(AUDIO))" \
+	 OPTIONS="STATIC=$(STATIC) XSHM=$(XSHM) MJPEG=$(MJPEG) DIVX3=$(DIVX3) WMA=$(WMA) MP2=$(MP2) AC3=$(AC3) MOV=$(MOV) AAC=$(AAC) SMALL_FONTS=$(SMALL_FONTS) AUDIO=$(strip $(AUDIO))" \
 	 sh tools/release.sh
 
 # Source archive of what is checked in (git archive), with its .sha256.

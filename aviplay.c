@@ -143,8 +143,9 @@ static foff_t fpos_of(FILE *f)
 #define AVIIF_KEYFRAME 0x10
 enum { KEY_NO, KEY_YES, KEY_UNKNOWN };
 enum { VC_NONE, VC_MPEG4, VC_MJPEG, VC_DIVX3, VC_MSMPEG4, VC_H264, VC_OTHER };
-enum { AC_NONE, AC_PCM, AC_LAW, AC_MPA, AC_AC3, AC_IMA, AC_MSADPCM, AC_IMA4, AC_WMA };
+enum { AC_NONE, AC_PCM, AC_LAW, AC_MPA, AC_AC3, AC_IMA, AC_MSADPCM, AC_IMA4, AC_WMA, AC_AAC };
 #define TAG_IMA4 0x10000            /* Apple IMA4 (QuickTime; no WAVE tag) */
+#define TAG_AAC  0x00FF             /* AAC: one access unit a chunk (MP4) */
 #define PCM_BE16 1                  /* PCM variants (QuickTime): big-endian */
 #define PCM_S8   2                  /* signed 8-bit */
 
@@ -197,6 +198,8 @@ static struct {
     int a_pcm;                      /* PCM_BE16, PCM_S8 */
     uint8_t a_extra[16];            /* the bytes after the WAVEFORMATEX (WMA's flags) */
     int a_extra_len;
+    uint8_t a_cfg[64];              /* AAC: the AudioSpecificConfig */
+    int a_cfg_len;
 } avi;
 
 static void clist_add(clist_t *l, foff_t pos, uint32_t size, int key)
@@ -658,6 +661,14 @@ static int avi_setup(const char *path)
         return -1;
     }
 #endif
+#if defined(WITH_AAC) && !defined(NO_MOV)
+    /* Until there is an H.264 decoder: MP4 films play with their sound
+     * and a black picture */
+    if (avi.vcodec == VC_H264 && avi.mov)
+        fprintf(stderr, "%s: H.264 video (%.4s) is not supported yet, sound only\n",
+                path, (const char *)&avi.fourcc);
+    else
+#endif
     if (avi.vcodec == VC_H264) {
         fprintf(stderr, "%s: H.264 video (%.4s) is not supported\n",
                 path, (const char *)&avi.fourcc);
@@ -722,6 +733,10 @@ static int avi_setup(const char *path)
             avi.acodec = AC_IMA4;       /* 64 samples in 34 bytes a channel */
             avi.a_spb = 64;
         }
+#ifdef WITH_AAC
+        else if (avi.a_tag == TAG_AAC && avi.a_cfg_len)
+            avi.acodec = AC_AAC;        /* access units, one a chunk */
+#endif
 #ifdef WITH_WMA
         else if ((avi.a_tag == 0x0160 || avi.a_tag == 0x0161) && (ch == 1 || ch == 2) &&
                  al > 0 && al <= 16384 && avi.a_avgbytes)
@@ -1058,6 +1073,12 @@ static int video_decode(int i)
 
     if (!c->size)
         return 0;                   /* dropped frame: repeat the last one */
+    if (avi.vcodec == VC_H264) {    /* no decoder yet: a black picture */
+        if (!VF.buf || V.late)
+            return 0;
+        memset(VF.buf, 0, (size_t)VF.stride * VI.height);
+        return 1;
+    }
     if (seek_to(avi.f, c->pos) != 0 ||
         fread(V.buf, 1, c->size, avi.f) != c->size)
         return 0;
@@ -1219,6 +1240,7 @@ static struct {
     int16_t  law[256];              /* u-law / A-law to 16 bit */
     int      ima4_pred[2], ima4_idx[2], ima4_on;   /* IMA4 across packets */
     void    *wma;                   /* wma_dec */
+    void    *aac;                   /* aac_dec */
     uint8_t *in;                    /* compressed input */
     int      in_len, in_cap;
     int16_t *pcm;                   /* decoded, stereo */
@@ -1431,6 +1453,10 @@ static int ac3_decode(void)
 }
 #endif
 
+#ifdef WITH_AAC
+#include "aacdec.h"
+#endif
+
 #ifdef WITH_WMA
 #include "wmadec.h"
 #define WMA_PACKET WMA_MAX_FRAMES
@@ -1517,6 +1543,16 @@ static int audio_decode_more(void)
     if (avi.acodec == AC_AC3)
         return A.pcm_len = ac3_decode();
 #endif
+#ifdef WITH_AAC
+    if (avi.acodec == AC_AAC) {     /* a damaged unit is silence: the time line stays */
+        int len;
+        if (A.next >= avi.a.n)
+            return 0;
+        len = audio_read_chunk(A.in);
+        aac_decode(A.aac, A.in, len, A.pcm);
+        return A.pcm_len = AAC_FRAMES;
+    }
+#endif
 
     for (;;) {
         mp3dec_frame_info_t fi;
@@ -1591,6 +1627,13 @@ static void avi_audio_seek(double t)
         if (avi.a_start[mid] <= s) lo = mid;
         else hi = mid - 1;
     }
+#ifdef WITH_AAC
+    if (A.aac) {                    /* from the unit before: its overlap */
+        if (lo > 0)
+            lo--;
+        aac_reset(A.aac);
+    }
+#endif
     A.next = lo;
     A.skip = avi.a.n ? s - avi.a_start[lo] : 0;
 #ifdef WITH_WMA
@@ -1628,6 +1671,9 @@ static void avi_close_all(void)
 #ifdef WITH_WMA
     wma_destroy(A.wma);
 #endif
+#ifdef WITH_AAC
+    aac_destroy(A.aac);
+#endif
     free(A.in);
     free(A.pcm);
     memset(&A, 0, sizeof(A));
@@ -1648,6 +1694,21 @@ static int avi_open_all(const char *path)
         return -1;
     dur = avi.v.n / avi.fps;
     VI.duration = dur;
+#ifdef WITH_AAC
+    if (avi.acodec == AC_AAC && avi.a.n) {
+        int rate = 0, ch = 0, k;
+        if (!(A.aac = aac_create(avi.a_cfg, avi.a_cfg_len, &rate, &ch))) {
+            fprintf(stderr, "%s: AAC sound that is not AAC-LC, playing without sound\n", path);
+            avi.acodec = AC_NONE;
+        } else {
+            if (rate != avi.a_srate)    /* HE-AAC: the core's rate */
+                for (k = 0; k < avi.a.n; k++)
+                    avi.a_start[k] = avi.a_start[k] * rate / avi.a_srate;
+            avi.a_srate = rate;
+            avi.a_channels = ch;
+        }
+    }
+#endif
 
     fprintf(stderr, "%s: %dx%d %.3f fps %s%.4s, %d frames (%d:%02d)",
             path, VI.width, VI.height, avi.fps, avi.mov ? "QuickTime " : "",
@@ -1655,7 +1716,7 @@ static int avi_open_all(const char *path)
             avi.v.n, (int)dur / 60, (int)dur % 60);
     if (avi.acodec != AC_NONE) {
         static const char *const name[] = {
-            "", "PCM", "PCM", "MPEG audio", "AC3", "IMA ADPCM", "MS ADPCM", "IMA4", "WMA"
+            "", "PCM", "PCM", "MPEG audio", "AC3", "IMA ADPCM", "MS ADPCM", "IMA4", "WMA", "AAC"
         };
         fprintf(stderr, ", %s %d Hz %d ch",
                 avi.acodec == AC_LAW ? (avi.a_tag == 7 ? "u-law" : "A-law")

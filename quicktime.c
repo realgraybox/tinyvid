@@ -33,7 +33,9 @@
  *   video: MPEG-4 ASP ('mp4v', DivX, Xvid; stream headers from 'esds', 'glbl'),
  *          Motion-JPEG ('jpeg', 'mjpa', 'AVDJ', 'dmb1') with MJPEG=1
  *   sound: PCM ('twos', 'sowt', 'raw ', 'NONE', 'lpcm' integer), u-law,
- *          A-law, Apple IMA4 ('ima4'), MP3 ('.mp3'), AC3 ('ac-3')
+ *          A-law, Apple IMA4 ('ima4'), MP3 ('.mp3'), AC3 ('ac-3'), AAC-LC
+ *          ('mp4a', with AAC=1; one access unit a chunk)
+ *   kept for later: H.264's decoder configuration ('avcC')
  *
  * Of a track's edit list, its start is applied: a first edit starting
  * inside the media (the encoder delay of MP3 and AC3, the reordering
@@ -234,8 +236,14 @@ static void qt_video(qtrak_t *t)
     avi.height = be16(t->sd + 34);
     /* the MPEG-4 stream headers: in 'esds', or as they are in 'glbl'
      * (ffmpeg, for other codec tags than 'mp4v') */
-    if ((a = qt_sd_atom(t, 86, QT('e','s','d','s'), &len)) ||
-        (a = qt_sd_atom(t, 86, QT('g','l','b','l'), &len))) {
+    if ((a = qt_sd_atom(t, 86, QT('a','v','c','C'), &len)) && len >= 7 &&
+        len < 65536) {              /* H.264: kept as it is */
+        avi.v_extra = xrealloc(NULL, (size_t)len + 64);
+        memcpy(avi.v_extra, a, (size_t)len);
+        memset(avi.v_extra + len, 0, 64);
+        avi.v_extra_len = (int)len;
+    } else if ((a = qt_sd_atom(t, 86, QT('e','s','d','s'), &len)) ||
+               (a = qt_sd_atom(t, 86, QT('g','l','b','l'), &len))) {
         const uint8_t *dsi = a;
         int obj = 0, n = a[-4] == 'e' ? qt_esds_dsi(a, (int)len, &dsi, &obj) : (int)len;
         if (n > 0) {
@@ -337,6 +345,7 @@ static void qt_sound(qtrak_t *t)
     uint32_t fmt, c, run = 0, s = 0, ver, spp = 0, bpf = 0, lpcm_flags = 0;
     uint32_t unit_bytes = 0, unit_samples = 1;
     long long time = 0;
+    int one;                        /* a chunk a sample (AAC's access units) */
     qtime_t q = { 0, 0 };
     int bits, ch, rate, tag;
 
@@ -365,9 +374,9 @@ static void qt_sound(qtrak_t *t)
         /* MPEG-4 audio is AAC, unless its esds says MPEG-1/2 audio (MP3);
          * the esds follows the description, or is in its 'wave' atom */
         uint32_t from = ver == 1 ? 52 : ver == 2 ? 72 : 36, len, wl;
-        const uint8_t *a = qt_sd_atom(t, from, QT('e','s','d','s'), &len), *dsi;
+        const uint8_t *a = qt_sd_atom(t, from, QT('e','s','d','s'), &len), *dsi = NULL;
         const uint8_t *w = qt_sd_atom(t, from, QT('w','a','v','e'), &wl);
-        int obj = 0;
+        int obj = 0, n = 0;
         if (!a && w) {              /* the atoms in 'wave' */
             uint32_t at = 0;
             while (at + 8 <= wl && !a) {
@@ -382,9 +391,18 @@ static void qt_sound(qtrak_t *t)
             }
         }
         if (a)
-            qt_esds_dsi(a, (int)len, &dsi, &obj);
+            n = qt_esds_dsi(a, (int)len, &dsi, &obj);
         if (obj == 0x6B || obj == 0x69)
             tag = 0x0055;
+#ifdef WITH_AAC
+        /* MPEG-4 audio, MPEG-2 AAC: the AudioSpecificConfig says the rest */
+        else if ((obj == 0x40 || (obj >= 0x66 && obj <= 0x68)) && n >= 2 &&
+                 n <= (int)sizeof(avi.a_cfg)) {
+            tag = TAG_AAC;
+            memcpy(avi.a_cfg, dsi, (size_t)n);
+            avi.a_cfg_len = n;
+        }
+#endif
     }
     if (!tag || ch <= 0 || ch > 8 || rate <= 0) {
         QT.sound_fmt = fmt ? fmt : 1;
@@ -426,6 +444,7 @@ static void qt_sound(qtrak_t *t)
         return;
 
     avi.a_start = NULL;
+    one = tag == TAG_AAC;
     time = -qt_start(t);            /* the edit list's start */
     for (c = 0; c < t->stco.n; c++) {
         uint32_t n = qt_spc(t, c, &run), done = 0;
@@ -439,12 +458,14 @@ static void qt_sound(qtrak_t *t)
                 most = QT_PIECE / unit_bytes ? QT_PIECE / unit_bytes : 1;
                 if (units > most)
                     units = most;
+                if (one)
+                    units = 1;
                 take = units * unit_samples;
                 bytes = units * unit_bytes;
             } else {                    /* samples of their own sizes */
                 while (done + take < n && s + take < t->stsz.n) {
                     uint32_t sz = be32(t->stsz.p + 4 * (s + take));
-                    if (take && bytes + sz > QT_PIECE)
+                    if (take && (bytes + sz > QT_PIECE || one))
                         break;
                     bytes += sz;
                     take++;

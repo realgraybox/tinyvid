@@ -6,6 +6,7 @@
 /tests/clips/
 *.o
 tests/xkey
+tests/aacdump
 tests/trace.txt
 tests/fakewm
 tests/wm.txt
