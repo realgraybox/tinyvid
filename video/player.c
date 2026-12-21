@@ -35,6 +35,11 @@
  */
 #define _XOPEN_SOURCE 500           /* sys/ipc.h (MIT-SHM) on old uclibc */
 #define _POSIX_C_SOURCE 200809L
+#ifndef NO_LFS
+#define _FILE_OFFSET_BITS 64        /* tinyvid opens a file over 2 GB to see
+                                     * which player plays it, and the .srt
+                                     * next to it (32-bit systems) */
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>

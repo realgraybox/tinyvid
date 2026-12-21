@@ -87,8 +87,8 @@ copy of those (static glibc: 2.6 MB instead of 4.8 MB).
 
 `CFLAGS` and `LDFLAGS` given to make are added to the build; they don't
 replace `-Os`, the `-ffunction-sections`/`--gc-sections` that drop unused
-code, or `-static`. Both players read files over 2 GB on 32-bit systems
-too; a C library without large file support needs
+code, or `-static`. All players, and tinyvid, read files over 2 GB on
+32-bit systems too; a C library without large file support needs
 `make CFLAGS=-DNO_LFS` (files up to 2 GB then).
 
 Needs only a C compiler (gcc 3.4 or newer) and Xlib. The decoders are
