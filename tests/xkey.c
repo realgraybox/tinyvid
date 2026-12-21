@@ -30,6 +30,9 @@
  *   in one batch: the order a window manager can produce
  * grab: freeze the X server for MS milliseconds (TIMES times, 50 ms apart),
  * as some window managers do while a window is dragged.
+ * xkey host W H: a front end's window for -w: prints its id, then takes
+ *   lines on stdin: "resize W H", "child" (prints the player window's size
+ *   and whether it is inside), "destroy" (the window, and ends)
  * Build: cc -o xkey tests/xkey.c -lX11
  */
 #include <stdio.h>
@@ -79,6 +82,44 @@ int main(int argc, char **argv)
             XSync(d, False);
             usleep(50000);
         }
+        XCloseDisplay(d);
+        return 0;
+    }
+    if (!strcmp(argv[1], "host") && argc > 3) {
+        char line[100];
+        Window host = XCreateSimpleWindow(d, DefaultRootWindow(d), 0, 0,
+                                          (unsigned)atoi(argv[2]), (unsigned)atoi(argv[3]),
+                                          0, 0, 0);
+        XMapWindow(d, host);
+        XSync(d, False);
+        printf("0x%lx\n", (unsigned long)host);
+        fflush(stdout);
+        while (fgets(line, sizeof(line), stdin)) {
+            int cw, ch;
+            if (sscanf(line, "resize %d %d", &cw, &ch) == 2) {
+                XResizeWindow(d, host, (unsigned)cw, (unsigned)ch);
+            } else if (!strncmp(line, "child", 5)) {
+                Window c = find(d, host), r, p, *kids;
+                unsigned n;
+                XWindowAttributes a;
+                if (!c || c == host) {
+                    printf("no player window inside\n");
+                } else {
+                    XGetWindowAttributes(d, c, &a);
+                    XQueryTree(d, c, &r, &p, &kids, &n);
+                    if (kids)
+                        XFree(kids);
+                    printf("player window %dx%d, %s\n", a.width, a.height,
+                           p == host ? "inside" : "elsewhere");
+                }
+            } else if (!strncmp(line, "destroy", 7)) {
+                break;
+            }
+            XSync(d, False);
+            fflush(stdout);
+        }
+        XDestroyWindow(d, host);
+        XSync(d, False);
         XCloseDisplay(d);
         return 0;
     }

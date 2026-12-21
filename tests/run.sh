@@ -922,6 +922,80 @@ for o in "" "-s 4.3"; do
 done
 rm -f tests/ref.yuv aviplay-sim; make -s aviplay-sim
 
+echo "== front ends, as tinyplay's: commands (-c), reports (-t), tinyctl.sh's signals, -r, -w"
+make -s aviplay-sim
+# the lines a front end reads; of the time lines, those after a jump or
+# going on (exact), and whether the others came every half second
+fe_lines() {
+    python3 - <<'EOF2'
+out, want, last, steps = [], True, None, []
+for l in open('tests/trace.txt'):
+    l = l.rstrip('\n')
+    if l.startswith('TRACE seek'):
+        want = True
+    elif l.startswith('aviplay: time '):
+        t = float(l.split()[-1])
+        if want:
+            out.append(l)
+            want = False
+        elif last is not None:
+            steps.append(t - last)
+        last = t
+    elif l.startswith('aviplay: '):
+        out.append(l)
+        want = want or l.endswith(': playing') or ': length ' in l
+        last = None
+print('\n'.join(out))
+if steps:
+    print('time lines between: %s' % ('every half second' if all(0.4 < d < 0.6 for d in steps)
+          else 'NOT every half second: %s' % ['%.2f' % d for d in steps]))
+EOF2
+}
+(sleep 2; echo "seek 6"; echo pause; echo "seek -2"; echo step; echo step; echo status
+ echo "volume 40"; echo mute; echo up; echo "key o"; echo "osd text"; echo bogus command
+ sleep 0.5; echo resume; sleep 1.2; echo quit) |
+    timeout 20 ./aviplay-sim -t -c $C/xvid_mp3.avi 2>tests/trace.txt || true
+fe_lines
+python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
+# stdin closed: the front end is gone, so the player ends
+timeout 10 ./aviplay-sim -c $C/xvid_mp3.avi </dev/null 2>/dev/null && echo "-c, stdin closed: ended" || echo "-c, stdin closed: DID NOT END"
+# signals: USR2 softer (twice), URG mute, USR1 louder (and unmuted), STOP 2 s, CONT, TERM
+./aviplay-sim -t $C/xvid_mp3.avi 2>tests/trace.txt &
+PLAYER=$!
+sleep 2; kill -USR2 $PLAYER; sleep 0.3; kill -USR2 $PLAYER; sleep 0.3; kill -URG $PLAYER; sleep 0.3
+kill -USR1 $PLAYER; sleep 1; kill -STOP $PLAYER; sleep 2; kill -CONT $PLAYER; sleep 2.5
+kill -TERM $PLAYER; wait $PLAYER || true
+grep '^aviplay: volume' tests/trace.txt
+python3 - <<'EOF2'
+p = [float(l.split()[1][4:]) for l in open('tests/trace.txt') if l.startswith('TRACE pts=')]
+p = [t for t in p if t >= 1]                # (after the start)
+print('STOP 2 s, CONT: on from the picture shown; the largest step between pictures %.0f ms'
+      % (1000 * max(b - a for a, b in zip(p, p[1:]))))
+EOF2
+python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
+# -r 3: three passes, the first from -s
+[ -f $C/short.avi ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=160x120:rate=25 \
+    -f lavfi -i sine=sample_rate=44100 -t 1.5 -c:v mpeg4 -vtag XVID -c:a libmp3lame $C/short.avi
+timeout 15 ./aviplay-sim -t -r 3 -s 1 $C/short.avi 2>tests/trace.txt || true
+fe_lines
+# -w: in a front end's window, as big as it, resized with it, ended with it
+rm -f tests/host.fifo; mkfifo tests/host.fifo
+tests/xkey host 400 300 < tests/host.fifo > tests/host.txt &
+HOST=$!
+exec 3>tests/host.fifo
+sleep 0.5
+timeout 20 ./aviplay-sim -wid $(head -1 tests/host.txt) $C/xvid_mp3.avi 2>tests/trace.txt &
+PLAYER=$!
+sleep 1.5; echo child >&3; echo "resize 640 360" >&3; sleep 1; echo child >&3; sleep 0.5
+echo destroy >&3; exec 3>&-
+wait $PLAYER && echo "-w: the player ended with the window" || echo "-w: the player DID NOT END by itself"
+wait $HOST || true
+tail -n +2 tests/host.txt
+grep -v '^TRACE\|^SIM' tests/trace.txt || true
+python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
+./aviplay-sim -w 0x1 $C/xvid_mp3.avi || true
+rm -f tests/host.fifo tests/host.txt
+
 echo "== tinyvid (all players in one program): a mixed list, and tinyvid.sh -t"
 make -s multi
 cp $M/vcd.mpg tests/clips/mpeg_named.avi

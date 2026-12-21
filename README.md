@@ -119,11 +119,11 @@ the bytes of your own build come from.
 
 ## Using
 
-    aviplay  [-f] [-m] [-n] [-b sound] [-s seconds] [-v volume] file.avi ...
-    mpegplay [-f] [-m] [-n] [-b sound] [-s seconds] [-v volume] file.mpg ...
-    mp4play  [-f] [-m] [-n] [-b sound] [-s seconds] [-v volume] file.mp4 ...
-    wmvplay  [-f] [-m] [-n] [-b sound] [-s seconds] [-v volume] file.wmv ...
-    tinyvid  [-f] [-m] [-n] [-b sound] [-s seconds] [-v volume] file ...
+    aviplay  [options] file.avi ...
+    mpegplay [options] file.mpg ...
+    mp4play  [options] file.mp4 ...
+    wmvplay  [options] file.wmv ...
+    tinyvid  [options] file ...
     tinyvid.sh [-t] file ...
 
     -f     fullscreen
@@ -135,6 +135,10 @@ the bytes of your own build come from.
            TinyALSA take it to themselves
     -s t   start the first file at t seconds
     -v n   volume 0..100 (default 100)
+    -r n   play the files n times; n < 1: until stopped
+    -t     report the time played, every half second (for front ends)
+    -c     take commands on stdin (for front ends)
+    -w id  play inside that X window (-wid id too; for front ends)
 
 Several files play one after another; files that can't be played are
 skipped with a message. tinyvid plays each file with the player for it,
@@ -178,6 +182,62 @@ seconds without movement, and the screen saver is held off while a film
 plays (not while it is paused). The window has its own icon; for window
 rules its WM_CLASS is the player's name / `Tinyvid` (the class is the same
 for all tinyvid players). The title is the file name.
+
+### For front ends
+
+A program can play videos with tinyvid's players, in their own window or
+in one of its own, and control them. The players take the controls of
+[tinyplay](https://github.com/realgraybox/tinyplay)'s sound players, so a
+front end made for those plays videos as well:
+[tinyplayx](https://github.com/realgraybox/tinyplayx) does with
+`engine = tinyvid` (in a window of tinyvid's), and `tinyctl.sh` works on
+them with `-p PID`.
+
+Signals, as tinyctl.sh sends them: USR1 louder, USR2 softer (5 % steps;
+either ends mute), URG mute on / off, STOP and CONT pause from outside
+(after CONT it goes on from the picture on screen, the sound in step),
+TERM stops.
+
+`-t` reports on stderr, in lines that keep their form:
+
+    aviplay: length 5400.00      each file, when it starts
+    aviplay: time 12.50          every half second while playing, and after a jump
+    aviplay: volume 50%          on each change ("50% (muted)")
+    aviplay: paused              and "playing"
+
+The name is the player's (`tinyvid`, `aviplay` ...). The time is what has
+been heard, from the start of the file (so with `-s 60` it starts at 60).
+Other lines on stderr are for people and may change.
+
+`-c` takes commands on stdin, one a line, and answers with the same lines
+(`-c` without `-t` gives all but the half-second time lines). When stdin
+closes, the player ends: the front end is gone.
+
+| command | |
+|---|---|
+| pause, resume, toggle | pause / play |
+| seek T, seek +T, seek -T | jump to T seconds, or by T (`seek -10`) |
+| step | the next picture (pauses first) |
+| volume N, up, down, mute | volume 0..100, 5 % steps, mute on / off |
+| fullscreen | fullscreen on / off |
+| key K | as key K in the window: a character (`key s`, `key a`) or `space`, `Escape`, `Right`, `Left`, `Up`, `Down`, `Page_Up`, `Page_Down`, `Home`, `F1` |
+| osd TEXT | show TEXT on the picture for 2 s |
+| next, prev, quit | next / previous file, end |
+| status | `file`, `length`, `time`, `paused`/`playing` and `volume` lines |
+
+Commands in a row run in order: `seek 30`, `pause`, `step` shows the
+picture after the one at 30 s.
+
+`-w id` plays in the X window with that id (`0x3a00007` or decimal), as
+big as it is: the picture follows its size, and the player ends when the
+window is destroyed. Fullscreen is the front end's to do then; keys reach
+the player when its window has the focus, so a front end usually sends
+commands instead.
+
+    mkfifo cmd
+    aviplay -t -c -w 0x3a00007 film.avi < cmd 2> report &
+    exec 3> cmd
+    echo "seek 600" >&3; echo pause >&3
 
 ### Subtitles
 

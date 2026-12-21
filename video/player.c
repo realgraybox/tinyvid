@@ -48,6 +48,7 @@
 #include <math.h>
 #include <time.h>
 #include <unistd.h>
+#include <signal.h>
 #include <sys/select.h>
 #include <poll.h>
 #include <sys/time.h>
@@ -192,6 +193,20 @@ static struct {
 #endif
 } X;
 
+/* For front ends, as tinyplay's players: -t reports, -c commands on stdin,
+ * -w a window to play in, and the signals tinyctl.sh sends. */
+static struct {
+    int    report;                  /* -t: time lines, state changes */
+    int    cmd, cmd_eof;            /* -c: commands on stdin */
+    char   line[512];
+    size_t len;
+    double last_time;               /* when the last time line went out */
+    double shown_pts;               /* the picture on screen (for SIGCONT) */
+    Window parent;                  /* -w: inside this window */
+    int    gone;                    /* that window was destroyed */
+} F;
+static volatile sig_atomic_t sig_up, sig_down, sig_mute, sig_cont;
+
 /* The window manager supports EWMH fullscreen. */
 static int x_wm_has_fullscreen(void)
 {
@@ -235,7 +250,7 @@ static int x_read_fullscreen(void)
 
 static void x_fullscreen(int on)
 {
-    if (on == X.fs)
+    if (on == X.fs || F.parent)     /* -w: the front end's window decides */
         return;
     if (X.ewmh_fs) {
         XEvent ev;
@@ -363,7 +378,7 @@ static int x_error(Display *d, XErrorEvent *e)
     static int count;
     char text[160];
 
-    if (count++ < 5) {
+    if (!F.gone && count++ < 5) {
         XGetErrorText(d, e->error_code, text, sizeof(text));
         msg("X error: %s (request %d.%d)\n", text,
                 e->request_code, e->minor_code);
@@ -448,9 +463,17 @@ static void x_open(int w, int h, int fullscreen)
         w = DisplayWidth(X.dpy, X.scr);
         h = DisplayHeight(X.dpy, X.scr);
     }
+    if (F.parent) {                 /* -w: the size of the window we are in */
+        XWindowAttributes wa;
+        XGetWindowAttributes(X.dpy, F.parent, &wa);
+        w = wa.width;
+        h = wa.height;
+        fullscreen = 0;
+        XSelectInput(X.dpy, F.parent, StructureNotifyMask);
+    }
     X.ww = w;
     X.wh = h;
-    X.win = XCreateSimpleWindow(X.dpy, RootWindow(X.dpy, X.scr), 0, 0,
+    X.win = XCreateSimpleWindow(X.dpy, F.parent ? F.parent : RootWindow(X.dpy, X.scr), 0, 0,
                                 (unsigned)w, (unsigned)h, 0,
                                 BlackPixel(X.dpy, X.scr), BlackPixel(X.dpy, X.scr));
     /* No background: the server never clears the window to a colour before
@@ -1725,6 +1748,21 @@ static struct {
     double last_ss;                 /* screen saver last reset */
 } P;
 
+
+static void on_signal(int s)
+{
+    if (s == SIGUSR1) sig_up++;
+    else if (s == SIGUSR2) sig_down++;
+    else if (s == SIGURG) sig_mute++;
+    else if (s == SIGCONT) sig_cont = 1;
+}
+
+static void report_volume(void)
+{
+    if (F.report || F.cmd)
+        msg("volume %d%%%s\n", A.volume, A.muted ? " (muted)" : "");
+}
+
 static double position(void)
 {
     if (P.seek_req)
@@ -1779,6 +1817,10 @@ static void do_seek(void)
 
     P.seek_req = 0;
     V.preview = 1;
+    if (F.report || F.cmd) {
+        msg("time %.2f\n", pts);
+        F.last_time = now_s();
+    }
     if (P.paused) {
         P.pause_pts = pts;
     } else {
@@ -1803,7 +1845,10 @@ static void toggle_pause(void)
         audio_restart(P.pause_pts, 1);
         clock_set(P.pause_pts);
         osd_show(OSD_TIME, NULL, 1.5);
+        F.last_time = 0;            /* the time again at once */
     }
+    if (F.report || F.cmd)
+        msg(P.paused ? "paused\n" : "playing\n");
 }
 
 static void toggle_mute(void)
@@ -1819,6 +1864,7 @@ static void toggle_mute(void)
         }
         if (A.enabled)
             osd_show(OSD_VOLUME, NULL, 1.5);
+        report_volume();
         return;
     }
     A.muted = !A.muted;
@@ -1831,6 +1877,7 @@ static void toggle_mute(void)
         osd_show(OSD_TEXT, "Mute", 1.5);
     else
         osd_show(OSD_VOLUME, NULL, 1.5);
+    report_volume();
 }
 
 static void change_volume(int step)
@@ -1840,10 +1887,12 @@ static void change_volume(int step)
     if (A.volume > 100) A.volume = 100;
     /* No restart: the new volume flows in with the sound written from now
      * on, without a break. Only leaving mute restarts, so that is instant. */
-    if (A.muted)
+    if (A.muted) {
         toggle_mute();
-    else
+    } else {
         osd_show(OSD_VOLUME, NULL, 1.5);
+        report_volume();
+    }
 }
 
 static void cycle_aspect(void)
@@ -1875,6 +1924,7 @@ static void present(void)
     vf_update();
     X.have_pic = 1;
     SUB.shown_pts = V.pts;          /* the subtitle goes with the picture */
+    F.shown_pts = V.pts;
     x_show(1);
     V.last_shown = now_s();
 }
@@ -1996,10 +2046,142 @@ static void click(const XButtonEvent *e)
     }
 }
 
+/* -c: one command a line on stdin. Front ends get the answers as lines on
+ * stderr: "NAME: time 12.5" and the others of -t. */
+static void command(char *s)
+{
+    char *arg, *e;
+    double t;
+
+    while (*s == ' ' || *s == '\t')
+        s++;
+    e = s + strlen(s);
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r'))
+        *--e = 0;
+    arg = s + strcspn(s, " \t");
+    if (*arg) {
+        *arg++ = 0;
+        while (*arg == ' ' || *arg == '\t')
+            arg++;
+    }
+    if (!*s || *s == '#')
+        return;
+    if (P.seek_req)                 /* commands in a row: each after the last */
+        do_seek();
+    if (!strcmp(s, "pause")) {
+        if (!P.paused) toggle_pause();
+    } else if (!strcmp(s, "resume") || !strcmp(s, "play")) {
+        if (P.paused) toggle_pause();
+    } else if (!strcmp(s, "toggle")) {
+        toggle_pause();
+    } else if (!strcmp(s, "seek") && *arg) {
+        t = strtod(arg, &e);
+        if (e == arg)
+            msg("seek: seconds, or +/- seconds\n");
+        else
+            request_seek(*arg == '+' || *arg == '-' ? position() + t : t);
+    } else if (!strcmp(s, "volume") && *arg) {
+        long v = strtol(arg, NULL, 10);
+        change_volume((int)(v < 0 ? 0 : v > 100 ? 100 : v) - A.volume);
+    } else if (!strcmp(s, "up") || !strcmp(s, "down")) {
+        change_volume(*s == 'u' ? 5 : -5);
+    } else if (!strcmp(s, "mute")) {
+        toggle_mute();
+    } else if (!strcmp(s, "step")) {
+        step_frame();
+    } else if (!strcmp(s, "fullscreen")) {
+        x_fullscreen(!X.fs);
+    } else if (!strcmp(s, "key") && *arg) {
+        /* the keys key() knows: a character, or these names (X's; not
+         * XStringToKeysym, whose tables are 55 KB in a static build) */
+        static const struct { const char *name; KeySym ks; } names[] = {
+            { "space", XK_space }, { "Escape", XK_Escape }, { "Right", XK_Right },
+            { "Left", XK_Left }, { "Up", XK_Up }, { "Down", XK_Down },
+            { "Page_Up", XK_Page_Up }, { "Page_Down", XK_Page_Down },
+            { "Home", XK_Home }, { "F1", XK_F1 },
+        };
+        KeySym ks = NoSymbol;
+        size_t k;
+        if (!arg[1])
+            ks = (unsigned char)arg[0];     /* Latin-1: the character */
+        for (k = 0; k < sizeof(names) / sizeof(names[0]); k++)
+            if (!strcmp(arg, names[k].name))
+                ks = names[k].ks;
+        if (ks == NoSymbol)
+            msg("key: no key %s\n", arg);
+        else
+            key(ks);
+    } else if (!strcmp(s, "osd")) {
+        osd_show(OSD_TEXT, arg, 2);
+    } else if (!strcmp(s, "next") || !strcmp(s, "prev")) {
+        P.quit = 1;
+        P.end = *s == 'n' ? END_NEXT : END_PREV;
+    } else if (!strcmp(s, "quit") || !strcmp(s, "stop")) {
+        P.quit = 1;
+        P.end = END_QUIT;
+    } else if (!strcmp(s, "status")) {
+        msg("file %s\n", P.name);
+        msg("length %.2f\n", VI.duration);
+        msg("time %.2f\n", position());
+        msg(P.paused ? "paused\n" : "playing\n");
+        msg("volume %d%%%s\n", A.volume, A.muted ? " (muted)" : "");
+    } else {
+        msg("unknown command: %s%s%s\n", s, *arg ? " " : "", arg);
+    }
+}
+
+/* Signals (tinyctl.sh: USR1 louder, USR2 softer, URG mute; STOP/CONT pause
+ * from outside) and -c's commands. */
+static void controls(void)
+{
+    struct pollfd pf;
+
+    while (sig_up > 0) { sig_up--; change_volume(5); }
+    while (sig_down > 0) { sig_down--; change_volume(-5); }
+    while (sig_mute > 0) { sig_mute--; toggle_mute(); }
+    if (sig_cont) {
+        /* stopped from outside: the sound ran dry meanwhile; go on from
+         * the picture on screen, as after a pause */
+        sig_cont = 0;
+        if (!P.paused && !P.seek_req && S) {
+            audio_restart(F.shown_pts, 1);
+            clock_set(F.shown_pts);
+        }
+    }
+    while (F.cmd && !F.cmd_eof) {
+        char buf[256], *nl;
+        ssize_t n;
+        pf.fd = 0;
+        pf.events = POLLIN;
+        if (poll(&pf, 1, 0) <= 0)
+            break;
+        n = read(0, buf, sizeof(buf));
+        if (n <= 0) {               /* the front end is gone: so are we */
+            F.cmd_eof = 1;
+            P.quit = 1;
+            P.end = END_QUIT;
+            break;
+        }
+        if (F.len + (size_t)n >= sizeof(F.line))
+            F.len = 0;              /* a line too long: dropped */
+        memcpy(F.line + F.len, buf, (size_t)n);
+        F.len += (size_t)n;
+        F.line[F.len] = 0;
+        while ((nl = strchr(F.line, '\n')) != NULL) {
+            size_t used = (size_t)(nl - F.line) + 1;
+            *nl = 0;
+            command(F.line);
+            memmove(F.line, F.line + used, F.len - used + 1);
+            F.len -= used;
+        }
+    }
+}
+
 static void handle_events(void)
 {
     int resized = 0;
 
+    controls();
     while (XPending(X.dpy)) {
         XEvent ev;
         XNextEvent(X.dpy, &ev);
@@ -2009,6 +2191,12 @@ static void handle_events(void)
                 P.need_put = 1;
             break;
         case ConfigureNotify:
+            if (F.parent && ev.xconfigure.window == F.parent) {
+                /* -w: the window we are in changed size; so do we */
+                XResizeWindow(X.dpy, X.win, (unsigned)ev.xconfigure.width,
+                              (unsigned)ev.xconfigure.height);
+                break;
+            }
             /* Only note it: a picture may still be sent before the loop
              * ends (a marker coming in the same batch), and it must have
              * the size of the image it is sent from. */
@@ -2020,6 +2208,14 @@ static void handle_events(void)
             if ((Atom)ev.xclient.data.l[0] == X.wm_delete) {
                 P.quit = 1;
                 P.end = END_QUIT;
+            }
+            break;
+        case DestroyNotify:
+            if (F.parent && ev.xdestroywindow.window == F.parent) {
+                F.gone = 1;         /* and ours with it: nothing more to show */
+                P.quit = 1;
+                P.end = END_QUIT;
+                return;
             }
             break;
         case ButtonPress:
@@ -2098,6 +2294,14 @@ static double timers(void)
         x_show_cursor(X.cursor_show);           /* it waited for room */
     if (X.cursor_show || X.cursor_show != !X.cursor_hidden)
         wait = 0.25;
+    if (F.report && !P.paused && !P.seek_req) {     /* -t: every half second */
+        if (t - F.last_time >= 0.5) {
+            msg("time %.2f\n", position());
+            F.last_time = t;
+        }
+        if (wait < 0 || wait > 0.5)
+            wait = 0.5;
+    }
     if (!P.paused && t - P.last_ss > 30 && x_writable()) {
         XResetScreenSaver(X.dpy);   /* no blanking while a film plays */
         P.last_ss = t;
@@ -2118,6 +2322,8 @@ static void wait_events(double timeout)
     FD_ZERO(&rf);
     FD_ZERO(&wf);
     FD_SET(fd, &rf);
+    if (F.cmd && !F.cmd_eof)        /* -c: a command wakes us too */
+        FD_SET(0, &rf);
     if (X.strip_y >= 0)             /* a picture waits for room to be sent */
         FD_SET(fd, &wf);
     if (timeout >= 0) {
@@ -2137,6 +2343,9 @@ static int play(double start)
     P.click_at = 0;
     P.seek_from = -1;
     P.seek_to = start > 0 ? start : 0;
+    F.shown_pts = P.seek_to;
+    if (F.report || F.cmd)
+        msg("length %.2f\n", VI.duration);
     do_seek();
 
     while (!P.quit) {
@@ -2231,7 +2440,8 @@ static void natural_size(int *w, int *h)
 static void usage(void)
 {
     fprintf(stderr, "%s (tinyvid %s)\n", prog, TINYVID_VERSION);
-    fprintf(stderr, "usage: %s [-f] [-m] [-n] [-b pulse|oss|tinyalsa] [-s seconds] [-v volume] %s ...\n",
+    fprintf(stderr, "usage: %s [-f] [-m] [-n] [-b pulse|oss|tinyalsa] [-s seconds] [-v volume]\n"
+            "       [-r n] [-t] [-c] [-w window] %s ...\n",
             prog, NSRCS == 1 ? S->files : "file");
     fprintf(stderr,
         "  -f     fullscreen\n"
@@ -2241,7 +2451,15 @@ static void usage(void)
         "         tinyalsa (default: the first of these that works)\n"
         "  -s t   start the first file at t seconds\n"
         "  -v n   volume 0..100 (default 100)\n"
-        "Press h in the window for the keys.\n");
+        "  -r n   play the files n times; n < 1: until stopped\n"
+        "  -t     report the time played every half second, and changes\n"
+        "         (lines on stderr: \"%s: time 12.5\", volume, paused ...)\n"
+        "  -c     take commands on stdin, one a line: pause, resume, toggle,\n"
+        "         seek T (+T, -T), volume N, up, down, mute, step, fullscreen,\n"
+        "         key K, osd TEXT, next, prev, quit, status\n"
+        "  -w id  play inside that X window (-wid id too)\n"
+        "Signals: USR1 louder, USR2 softer, URG mute, STOP/CONT pause, TERM stop.\n"
+        "Press h in the window for the keys.\n", prog);
 }
 
 int has_extension(const char *path, const char *list)
@@ -2314,7 +2532,7 @@ int player_main_multi(int argc, char **argv, const char *name,
                       const struct source *const *srcs, int nsrcs)
 {
     double start = 0;
-    int opt, nosound = 0, fullscreen = 0, i, dir = 1, played = 0, res = END_NEXT;
+    int opt, nosound = 0, fullscreen = 0, i, dir = 1, played = 0, res = END_NEXT, rounds = 1;
 
     SRCS = srcs;
     NSRCS = nsrcs;
@@ -2322,7 +2540,7 @@ int player_main_multi(int argc, char **argv, const char *name,
     prog = name;
 
     A.volume = 100;
-    while ((opt = getopt(argc, argv, "fmnb:s:v:h")) != -1) {
+    while ((opt = getopt(argc, argv, "fmnb:s:v:r:tcw:h")) != -1) {
         switch (opt) {
         case 'b':
             A.backend = !strcmp(optarg, "pulse") ? AUDIO_BACKEND_PULSE
@@ -2338,6 +2556,21 @@ int player_main_multi(int argc, char **argv, const char *name,
         case 'm': A.muted = 1; break;
         case 'n': nosound = 1; break;
         case 's': start = atof(optarg); break;
+        case 'r': rounds = atoi(optarg); break;  /* < 1: until stopped */
+        case 't': F.report = 1; break;
+        case 'c': F.cmd = 1; break;
+        case 'w': {                 /* -w id, and mplayer's -wid id */
+            const char *v = optarg;
+            char *e;
+            if (!strcmp(v, "id") && optind < argc)
+                v = argv[optind++];
+            F.parent = (Window)strtoul(v, &e, 0);
+            if (!*v || *e || !F.parent) {
+                fprintf(stderr, "%s: -w: a window id (0x3a00007 or decimal)\n", name);
+                return 1;
+            }
+            break;
+        }
         case 'v':
             A.volume = atoi(optarg);
             if (A.volume < 0) A.volume = 0;
@@ -2352,6 +2585,28 @@ int player_main_multi(int argc, char **argv, const char *name,
     }
     if (x_init() < 0)
         return 1;
+    if (F.parent) {
+        XWindowAttributes wa;
+        int ok;
+        F.gone = 1;                 /* (no X error message for a wrong id) */
+        ok = XGetWindowAttributes(X.dpy, F.parent, &wa);
+        F.gone = 0;
+        if (!ok) {
+            fprintf(stderr, "%s: -w: no window 0x%lx\n", name, (unsigned long)F.parent);
+            return 1;
+        }
+    }
+    {
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = on_signal;
+        sigemptyset(&sa.sa_mask);
+        sa.sa_flags = SA_RESTART;   /* (select still wakes up) */
+        sigaction(SIGUSR1, &sa, NULL);
+        sigaction(SIGUSR2, &sa, NULL);
+        sigaction(SIGURG, &sa, NULL);
+        sigaction(SIGCONT, &sa, NULL);
+    }
     P.count = argc - optind;
 
     for (i = 0; i >= 0 && i < P.count; ) {
@@ -2379,7 +2634,7 @@ int player_main_multi(int argc, char **argv, const char *name,
             x_open(w, h, fullscreen);
             x_resize();
         } else {
-            if (!X.fs)
+            if (!X.fs && !F.parent)
                 XResizeWindow(X.dpy, X.win, (unsigned)w, (unsigned)h);
             x_layout();             /* for the size we have until it changes */
         }
@@ -2401,7 +2656,9 @@ int player_main_multi(int argc, char **argv, const char *name,
         res = play(played ? 0 : start);
         played = 1;
 
-        if (res == END_NEXT && i == P.count - 1 && A.open) {
+        if (res == END_NEXT && i == P.count - 1 && (rounds < 1 || --rounds > 0))
+            i = -1;                 /* -r: the list again */
+        else if (res == END_NEXT && i == P.count - 1 && A.open) {
             audio_close();          /* the last file: let its sound play out */
             A.open = 0;
         }
