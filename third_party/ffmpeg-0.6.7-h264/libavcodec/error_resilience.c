@@ -58,7 +58,9 @@ static void decode_mb(MpegEncContext *s, int ref){
         ff_h264_hl_decode_mb(h);
     }else{
         assert(ref==0);
+#ifndef TINYVID_H264 /* tinyvid: H.264 only, so not MPEG's macroblock decoding */
     MPV_decode_mb(s, s->block);
+#endif
     }
 }
 

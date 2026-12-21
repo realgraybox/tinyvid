@@ -57,11 +57,17 @@ aacdec.c (AAC-LC sound decoder; mp4play and tinyvid, unless built with AAC=0)
     (licenses/LGPL-2.1.txt).
 
 FFmpeg 0.6.7 (H.264 video decoder: libavcodec and libavutil, the files it
-needs, unmodified; mp4play and tinyvid, unless built with H264=0, and
-aviplay built with AVI_H264=1)
+needs; mp4play and tinyvid, unless built with H264=0, and aviplay built
+with AVI_H264=1)
     Copyright (c) 2000-2010 the FFmpeg developers (see CREDITS in
     third_party/ffmpeg-0.6.7-h264). GNU Lesser General Public License 2.1
-    or later (licenses/LGPL-2.1.txt). h264dec.c, which uses it, (C) 2026
+    or later (licenses/LGPL-2.1.txt).
+    Changed by tinyvid (2026, marked "tinyvid" in libavcodec/dsputil.c,
+    error_resilience.c, mpegvideo.c, options.c, h264.c and h264_direct.c):
+    built with TINYVID_H264, dsputil_init sets only the functions H.264
+    uses, error concealment and the codec options are H.264's only, and
+    the debug drawing is left out, so the rest is not linked in; casts
+    where newer compilers refuse a pointer type. h264dec.c, which uses it, (C) 2026
     M. Glargaard, the same license.
 
 libmpeg2 0.5.1 (MPEG-1/2 video decoder; mpegplay)

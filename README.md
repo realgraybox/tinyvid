@@ -65,9 +65,9 @@ libxvid and libmp3lame, `-c:v libxvid -c:a libmp3lame` works as well.
     make AC3=0              # aviplay, mp4play without AC3 sound (liba52), ~25 KB less
     make DIVX3=0            # aviplay without DivX 3 video, ~20 KB less
     make WMA=0              # aviplay without WMA sound, ~20 KB less
-    make AVI_H264=1         # aviplay with H.264 AVI files too, ~330 KB more
+    make AVI_H264=1         # aviplay with H.264 AVI files too, ~200 KB more
     make AAC=0              # mp4play without AAC sound, ~24 KB less
-    make H264=0             # mp4play without H.264 (MPEG-4 ASP and MJPEG only), ~330 KB less
+    make H264=0             # mp4play without H.264 (MPEG-4 ASP and MJPEG only), ~200 KB less
     make XSHM=1             # MIT-SHM pictures (needs libXext), see below
     make SMALL_FONTS=1      # on-screen text from the small font only (~16 KB less)
     make AUDIO="oss"        # choose sound backends: pulse oss tinyalsa
@@ -100,8 +100,8 @@ tree builds for 32- and 64-bit. Unused code (the Xvid encoder, unused audio
 paths) is dropped by `--gc-sections`.
 
 Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 384 KB, mp4play
-688 KB, mpegplay 208 KB, tinyvid 812 KB (about 16 KB less each with
-`SMALL_FONTS=1`). Of mp4play, the H.264 decoder is about 330 KB. The options
+564 KB, mpegplay 208 KB, tinyvid 685 KB (about 16 KB less each with
+`SMALL_FONTS=1`). Of mp4play, the H.264 decoder is about 200 KB. The options
 say what each player has; tinyvid has all that any of them has, with each
 decoder once. `make sizes`
 (or `make MAP=file.map` and `awk -f tools/mapsize.awk file.map`) shows where
@@ -253,7 +253,10 @@ file (old Macs showed a Video CD's tracks as such .mov files) or at a URL
 with mpegplay.
 
 The H.264 decoder is FFmpeg 0.6.7's (`third_party/ffmpeg-0.6.7-h264`, the files
-it needs, unmodified), built as plain C without threads. Its pictures are
+it needs), built as plain C without threads, and with `TINYVID_H264`: a few
+small changes, marked "tinyvid", so that only what H.264 uses is linked in
+(not FFmpeg's other codecs' motion compensation, IDCTs and options: about a
+third of it). Its pictures are
 FFmpeg's, byte for byte (the tests compare them), turned into RGB with the
 BT.709 colours of HD video (BT.601 for SD that says nothing). H.264 needs
 more CPU than MPEG-4 ASP: a 1280x536 film takes about 10 % of a 2 GHz
@@ -418,8 +421,9 @@ manager to test EWMH fullscreen.
                   libmpeg2-0.5.1/, a52dec-0.8.0/: libmpeg2 and liba52, as
                   bundled in realgraybox/minidvdplayer, unmodified, GPL-2.0+
                   ffmpeg-0.6.7-h264/: the files of FFmpeg 0.6.7 its H.264
-                  decoder needs (libavcodec, libavutil), unmodified,
-                  LGPL-2.1+
+                  decoder needs (libavcodec, libavutil), LGPL-2.1+;
+                  changes marked "tinyvid" (see NOTICE): only H.264's
+                  parts linked in, casts for newer compilers
                   config/: the config.h files they are built with
                   minimp3.h from lieff/minimp3, CC0 (public domain)
                   stb_image.h v2.08 from nothings/stb, public domain

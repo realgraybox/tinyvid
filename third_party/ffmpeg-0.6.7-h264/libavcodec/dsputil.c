@@ -4183,6 +4183,59 @@ av_cold void dsputil_init(DSPContext* c, AVCodecContext *avctx)
 
     ff_check_alignment();
 
+#ifdef TINYVID_H264
+    /* tinyvid: only the functions the H.264 decoder and its error
+     * concealment use (as set below for C); the rest of this function is
+     * then dead code, and its functions (other codecs' motion compensation,
+     * the IDCTs, the encoders' comparisons) are not linked in. */
+#define tinyvid_qpel(PFX, IDX, NUM) \
+    c->PFX ## _pixels_tab[IDX][ 0] = PFX ## NUM ## _mc00_c; \
+    c->PFX ## _pixels_tab[IDX][ 1] = PFX ## NUM ## _mc10_c; \
+    c->PFX ## _pixels_tab[IDX][ 2] = PFX ## NUM ## _mc20_c; \
+    c->PFX ## _pixels_tab[IDX][ 3] = PFX ## NUM ## _mc30_c; \
+    c->PFX ## _pixels_tab[IDX][ 4] = PFX ## NUM ## _mc01_c; \
+    c->PFX ## _pixels_tab[IDX][ 5] = PFX ## NUM ## _mc11_c; \
+    c->PFX ## _pixels_tab[IDX][ 6] = PFX ## NUM ## _mc21_c; \
+    c->PFX ## _pixels_tab[IDX][ 7] = PFX ## NUM ## _mc31_c; \
+    c->PFX ## _pixels_tab[IDX][ 8] = PFX ## NUM ## _mc02_c; \
+    c->PFX ## _pixels_tab[IDX][ 9] = PFX ## NUM ## _mc12_c; \
+    c->PFX ## _pixels_tab[IDX][10] = PFX ## NUM ## _mc22_c; \
+    c->PFX ## _pixels_tab[IDX][11] = PFX ## NUM ## _mc32_c; \
+    c->PFX ## _pixels_tab[IDX][12] = PFX ## NUM ## _mc03_c; \
+    c->PFX ## _pixels_tab[IDX][13] = PFX ## NUM ## _mc13_c; \
+    c->PFX ## _pixels_tab[IDX][14] = PFX ## NUM ## _mc23_c; \
+    c->PFX ## _pixels_tab[IDX][15] = PFX ## NUM ## _mc33_c
+    tinyvid_qpel(put_h264_qpel, 0, 16);
+    tinyvid_qpel(put_h264_qpel, 1, 8);
+    tinyvid_qpel(put_h264_qpel, 2, 4);
+    tinyvid_qpel(put_h264_qpel, 3, 2);
+    tinyvid_qpel(avg_h264_qpel, 0, 16);
+    tinyvid_qpel(avg_h264_qpel, 1, 8);
+    tinyvid_qpel(avg_h264_qpel, 2, 4);
+#undef tinyvid_qpel
+    c->put_h264_chroma_pixels_tab[0]= put_h264_chroma_mc8_c;
+    c->put_h264_chroma_pixels_tab[1]= put_h264_chroma_mc4_c;
+    c->put_h264_chroma_pixels_tab[2]= put_h264_chroma_mc2_c;
+    c->avg_h264_chroma_pixels_tab[0]= avg_h264_chroma_mc8_c;
+    c->avg_h264_chroma_pixels_tab[1]= avg_h264_chroma_mc4_c;
+    c->avg_h264_chroma_pixels_tab[2]= avg_h264_chroma_mc2_c;
+    for(i=0; i<64; i++){    /* (all 4 rows, as the loop at the end) */
+        c->put_2tap_qpel_pixels_tab[i>>4][i&15]= c->put_h264_qpel_pixels_tab[i>>4][i&15];
+        c->avg_2tap_qpel_pixels_tab[i>>4][i&15]= c->avg_h264_qpel_pixels_tab[i>>4][i&15];
+    }
+    c->add_pixels8 = add_pixels8_c;
+    c->add_pixels4 = add_pixels4_c;
+    c->clear_blocks = clear_blocks_c;
+    c->draw_edges = draw_edges_c;
+    c->sad[0]= pix_abs16_c;
+    c->sad[1]= pix_abs8_c;
+    c->prefetch= just_return;
+    c->idct_permutation_type= FF_NO_IDCT_PERM;
+    for(i=0; i<64; i++)
+        c->idct_permutation[i]= i;
+    return;
+#endif /* TINYVID_H264 */
+
 #if CONFIG_ENCODERS
     if(avctx->dct_algo==FF_DCT_FASTINT) {
         c->fdct = fdct_ifast;

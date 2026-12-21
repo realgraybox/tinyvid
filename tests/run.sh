@@ -303,6 +303,25 @@ h264 odd_1480 1480x620 -preset veryfast
 h264 paff 720x576 -flags +ildct -x264-params tff=1 -preset veryfast
 h264 mbaff 720x576 -flags +ildct+ilme -x264-params tff=1 -preset veryfast
 h264 level41_ref16 1280x720 -preset veryslow -refs 16 -x264-params level=4.1
+echo "== H.264 decoder on damaged streams (error concealment): it goes through each"
+for n in high_film cavlc mbaff high_wp; do
+    python3 tests/mp4samples.py $H/$n.mp4 tests/avcc.bin tests/frames.bin
+    python3 - tests/frames.bin <<'EOF2'
+import struct, random, sys
+random.seed(7)                  # flipped bits in some samples, one cut short
+d = bytearray(open(sys.argv[1], 'rb').read()); o = bytearray(); i = k = 0
+while i + 4 <= len(d):
+    n = struct.unpack('<I', d[i:i + 4])[0]; s = bytearray(d[i + 4:i + 4 + n])
+    if k and n > 40 and random.random() < 0.2:
+        for _ in range(random.randint(1, 6)):
+            p = random.randint(8, n - 1); s[p] ^= 1 << random.randint(0, 7)
+    if k == 20 and n > 100:
+        s = s[:n // 2]
+    o += struct.pack('<I', len(s)) + s; i += 4 + n; k += 1
+open(sys.argv[1], 'wb').write(o)
+EOF2
+    printf '%s damaged: ' $n; tests/h264dump tests/avcc.bin tests/frames.bin tests/out.yuv || echo "FAILED"
+done
 rm -f tests/avcc.bin tests/frames.bin tests/out.yuv
 
 echo "== mp4play: each picture shown at its time (its luma against ffmpeg's frame of that time)"

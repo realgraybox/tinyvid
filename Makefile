@@ -23,13 +23,13 @@
 #   make MJPEG=1              aviplay, mp4play: Motion-JPEG (stb_image, ~+30 KB)
 #   make DIVX3=0              aviplay: no DivX 3 / MS-MPEG4 v3 video
 #   make WMA=0                aviplay: no WMA (Windows Media Audio v1/v2) sound
-#   make AVI_H264=1           aviplay: H.264 AVI files too (FFmpeg, ~330 KB)
+#   make AVI_H264=1           aviplay: H.264 AVI files too (FFmpeg, ~200 KB)
 #   make MP2=1                aviplay, mp4play: also MPEG-1/2 Layer I/II sound
 #                             (mpegplay always has it)
 #   make AC3=0                aviplay, mp4play: no AC3 sound (liba52, ~25 KB
 #                             less; mpegplay always has it)
 #   make AAC=0                mp4play: no AAC sound, ~24 KB less
-#   make H264=0               mp4play: no H.264 (~330 KB less): MP4 files
+#   make H264=0               mp4play: no H.264 (~200 KB less): MP4 files
 #                             with MPEG-4 ASP or Motion-JPEG only
 #   make SMALL_FONTS=1        on-screen text from the 6x13 font only (~17 KB
 #                             smaller; large screens get it scaled up)
@@ -202,8 +202,9 @@ ifeq ($(AC3),1)
 endif
 AVI_INC    = -I./$(A52_DIR)/include
 
-# FFmpeg 0.6.7's H.264 decoder (mp4play): the files it needs, unmodified,
-# plain C; config.h from third_party/config/ffmpeg. No unwind tables (C).
+# FFmpeg 0.6.7's H.264 decoder (mp4play): the files it needs, plain C;
+# config.h from third_party/config/ffmpeg. TINYVID_H264: only what H.264
+# uses is linked in (the changes are marked "tinyvid"). No unwind tables.
 FF_DIR     = third_party/ffmpeg-0.6.7-h264
 FF_AVCODEC = audioconvert avpacket bitstream cabac dsputil error_resilience eval \
              faanidct golomb h264 h264_cabac h264_cavlc h264_direct h264_loopfilter \
@@ -213,7 +214,7 @@ FF_AVUTIL  = avstring log mathematics mem pixdesc rational
 FF_OBJS    = $(patsubst %,$(O)/ffmpeg/libavcodec/%.o,$(FF_AVCODEC)) \
              $(patsubst %,$(O)/ffmpeg/libavutil/%.o,$(FF_AVUTIL))
 FF_LIB     = $(O)/libh264.a
-FF_FLAGS   = -std=c99 -DHAVE_AV_CONFIG_H -D_ISOC99_SOURCE -D_POSIX_C_SOURCE=200112 \
+FF_FLAGS   = -std=c99 -DHAVE_AV_CONFIG_H -DTINYVID_H264 -D_ISOC99_SOURCE -D_POSIX_C_SOURCE=200112 \
              -D_XOPEN_SOURCE=600 -fno-math-errno -fno-asynchronous-unwind-tables \
              -fno-unwind-tables -I./third_party/config/ffmpeg -I./$(FF_DIR)
 
