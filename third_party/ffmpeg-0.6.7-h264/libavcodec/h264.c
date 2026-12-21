@@ -3370,6 +3370,26 @@ av_cold int ff_h264_decode_end(AVCodecContext *avctx)
 }
 
 
+#ifdef TINYVID_H264
+/* tinyvid: the picture size with all of the SPS cropping (the decoder
+ * crops at most 14 columns / 14 or 12 rows, as its buffers need) */
+void tinyvid_h264_size(AVCodecContext *avctx, int *w, int *h)
+{
+    H264Context *hc = avctx->priv_data;
+    MpegEncContext *s = &hc->s;
+    int cw, ch;
+
+    if (!hc || !hc->sps.crop)
+        return;
+    cw = 16 * s->mb_width - 2 * (int)hc->sps.crop_right;
+    ch = 16 * s->mb_height - (hc->sps.frame_mbs_only_flag ? 2 : 4) * (int)hc->sps.crop_bottom;
+    if (cw > 0 && cw < *w)
+        *w = cw;
+    if (ch > 0 && ch < *h)
+        *h = ch;
+}
+#endif
+
 AVCodec h264_decoder = {
     "h264",
     AVMEDIA_TYPE_VIDEO,

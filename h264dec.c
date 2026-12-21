@@ -35,6 +35,8 @@ struct h264_dec {
     int cap;
 };
 
+void tinyvid_h264_size(AVCodecContext *avctx, int *w, int *h);  /* h264.c */
+
 h264_dec *h264_create(const uint8_t *avcc, int len, int delay)
 {
     static int ready;
@@ -45,15 +47,19 @@ h264_dec *h264_create(const uint8_t *avcc, int len, int delay)
         av_log_set_level(AV_LOG_QUIET);
         ready = 1;
     }
-    if (!avcc || len < 7 || !(d = calloc(1, sizeof(*d))))
+    if (!(d = calloc(1, sizeof(*d))))
         return NULL;
     if (!(d->c = avcodec_alloc_context()) || !(d->f = avcodec_alloc_frame()))
         goto fail;
-    d->c->extradata = av_mallocz((size_t)len + FF_INPUT_BUFFER_PADDING_SIZE);
-    if (!d->c->extradata)
-        goto fail;
-    memcpy(d->c->extradata, avcc, (size_t)len);
-    d->c->extradata_size = len;
+    /* AVI files often have no parameter sets in their header: then they
+     * are in the frames (Annex B), where the decoder finds them */
+    if (avcc && len > 0) {
+        d->c->extradata = av_mallocz((size_t)len + FF_INPUT_BUFFER_PADDING_SIZE);
+        if (!d->c->extradata)
+            goto fail;
+        memcpy(d->c->extradata, avcc, (size_t)len);
+        d->c->extradata_size = len;
+    }
     d->c->has_b_frames = delay > 0 && delay < 16 ? delay : 0;
     if (avcodec_open(d->c, &h264_decoder) < 0) {
         av_freep(&d->c->extradata);
@@ -114,6 +120,7 @@ int h264_decode(h264_dec *d, const uint8_t *buf, int len, long long tag, h264_pi
     pic->cstride = d->f->linesize[1];
     pic->width = d->c->width;
     pic->height = d->c->height;
+    tinyvid_h264_size(d->c, &pic->width, &pic->height);
     pic->interlaced = d->f->interlaced_frame;
     pic->bt709 = d->c->colorspace == AVCOL_SPC_BT709 ||
                  (d->c->colorspace != AVCOL_SPC_BT470BG &&

@@ -347,6 +347,15 @@ echo "== h264_noedts.mp4 (no edit list: the first picture at its composition tim
 timeout 6 ./mp4play-sim $C/h264_noedts.mp4 2>tests/trace.txt || true
 python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
 python3 tests/h264check.py tests/trace.txt tests/ref.yuv 320 240 2
+echo "== h264_interlaced.mp4: field-coded, cropped 384 -> 360 rows (more than FFmpeg 0.6 crops)"
+[ -f $C/h264_interlaced.mp4 ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=640x360:rate=25 -t 4 \
+    -c:v libx264 -x264-params interlaced=1 -pix_fmt yuv420p $C/h264_interlaced.mp4
+ffmpeg -v error -y -i $C/h264_interlaced.mp4 -f rawvideo -pix_fmt yuv420p tests/ref_il.yuv
+timeout 6 ./mp4play-sim $C/h264_interlaced.mp4 2>tests/trace.txt || true
+grep -v TRACE tests/trace.txt | grep -v SIM
+python3 tests/h264check.py tests/trace.txt tests/ref_il.yuv 640 360
+rm -f tests/ref_il.yuv
+
 echo "== mp4play: pause, frame steps, jumps, click"
 ./mp4play-sim -s 2 $C/h264_film.mp4 2>tests/trace.txt &
 PLAYER=$!
@@ -693,6 +702,28 @@ make -s aviplay mp4play wmvplay
 ./mp4play -n $C/dx50_pcm.avi || true
 ./mp4play -n tests/clips/asf/mp43_wma2.wmv || true
 ./wmvplay -n $C/dx50_pcm.avi || true
+echo "== aviplay AVI_H264=1: H.264 AVI without parameter sets in its header (as VfW x264, mencoder)"
+make -s AVI_H264=1 aviplay-sim
+[ -f $C/h264_noextra.avi ] || { ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 -t 8 \
+    -c:v libx264 -bf 2 -f h264 tests/raw.h264 &&
+    ffmpeg -v error -y -r 25 -i tests/raw.h264 -c copy -vtag H264 tests/tmp.avi &&
+    python3 - tests/tmp.avi $C/h264_noextra.avi <<'EOF2'
+import struct, sys
+d = bytearray(open(sys.argv[1], 'rb').read()); i = d.find(b'strf')
+n = struct.unpack('<I', d[i + 4:i + 8])[0]
+d[i + 4:i + 12] = struct.pack('<II', 40, 40)          # BITMAPINFOHEADER only
+d[i + 48:i + 56] = b'JUNK' + struct.pack('<I', n - 48) # the parameter sets: gone
+open(sys.argv[2], 'wb').write(d)
+EOF2
+    rm -f tests/raw.h264 tests/tmp.avi; }
+ffmpeg -v error -y -i $C/h264_noextra.avi -f rawvideo -pix_fmt yuv420p tests/ref.yuv
+for o in "" "-s 4.3"; do
+    printf '%s: ' "${o:-from the start}"
+    timeout 7 ./aviplay-sim $o $C/h264_noextra.avi 2>tests/trace.txt || true
+    python3 tests/h264check.py tests/trace.txt tests/ref.yuv 320 240
+done
+rm -f tests/ref.yuv aviplay-sim; make -s aviplay-sim
+
 echo "== tinyvid (all players in one program): a mixed list, and tinyvid.sh -t"
 make -s multi
 cp $M/vcd.mpg tests/clips/mpeg_named.avi
