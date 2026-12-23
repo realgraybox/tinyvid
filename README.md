@@ -534,10 +534,15 @@ manager to test EWMH fullscreen.
     ac3stereo.c   AC3 (Dolby Digital) decoder, to 16-bit stereo: tinyvid's
                   own, zlib, written independently from the standard (ATSC
                   A/52:2018); PROVENANCE-ac3.md tells where each part is
-                  from. It needs nothing else of tinyvid
+                  from. A copy, unchanged, of ac3stereo.c and .h of
+                  https://github.com/realgraybox/ac3stereo, commit
+                  1fcfd2db22cea0ce802ac015cfff6f503072413c
     mpeg12dec.c   MPEG-1/2 video decoder: tinyvid's own too, zlib, written
                   independently from the standard (ITU-T H.262);
-                  PROVENANCE-mpeg12.md. It needs nothing else either
+                  PROVENANCE-mpeg12.md. A copy, unchanged, of
+                  mpeg12dec.c and .h of
+                  https://github.com/realgraybox/mpeg12dec, commit
+                  6610288b76a1eb2357c23a491e3336b5b11089ac
     vlc.h         bit reader and code tables for these decoders
     ffvdec.c      the decoders taken from FFmpeg (MPEG-4 ASP and DivX 3; H.264
                   for mp4play, WMV and MS-MPEG4 for wmvplay), pictures to RGB

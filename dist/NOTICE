@@ -23,13 +23,13 @@ tinyvid's own code (aviplay.c, quicktime.c, asf.c, mpegplay.c, tinyvid.c,
 tinyvid.sh, video/)
     Copyright (C) 2026 M. Glargaard, aka graybox. zlib license (LICENSE).
 
-ac3stereo.c (AC3 sound decoder; all players, but aviplay, mp4play and
+ac3stereo.c (AC3 sound decoder, realgraybox/ac3stereo; all players, but aviplay, mp4play and
 wmvplay only unless built with AC3=0)
     Copyright (C) 2026 M. Glargaard, aka graybox. zlib license (LICENSE).
     Written independently from the standard, ATSC A/52:2018; see
     PROVENANCE-ac3.md in the source.
 
-mpeg12dec.c (MPEG-1/2 video decoder; mpegplay, tinyvid, and aviplay unless
+mpeg12dec.c (MPEG-1/2 video decoder, realgraybox/mpeg12dec; mpegplay, tinyvid, and aviplay unless
 built with AVI_MPEG12=0)
     Copyright (C) 2026 M. Glargaard, aka graybox. zlib license (LICENSE).
     Written independently from the standard, ITU-T H.262; see
