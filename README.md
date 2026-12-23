@@ -61,7 +61,7 @@ libxvid and libmp3lame, `-c:v libxvid -c:a libmp3lame` works as well.
 
 ## Building
 
-    make                    # the three players, native build
+    make                    # the four players, native build
     make aviplay            # or one of them (aviplay, mp4play, mpegplay)
     make STATIC=1           # static build
     make CC=i386-linux-uclibc-gcc     # i386 / uclibc toolchains link static by default

@@ -1,116 +1,103 @@
-# tinyvid 1.1.0
+# tinyvid 1.2.0
 
-More of the files of the Xvid/DivX, VCD and DVD years play: AVI films with
-AC3 sound, AVI files over 1 GB, QuickTime .mov files, camera clips with
-ADPCM or u-law sound, and bare MPEG video streams. Small video players for X11 on Linux; no FFmpeg,
-nothing beyond Xlib.
+MP4 and Windows Media files play, DivX 3 too, and nothing in tinyvid is under
+the GPL any more. Small video players for X11 on Linux: the decoders are
+built in, nothing beyond Xlib is needed.
 
-## New in 1.1
+## New in 1.2
 
-- **AC3 sound in AVI** (the "XviD AC3 5.1" rips), mixed down to stereo.
-  `make AC3=0` leaves it out (~25 KB).
-- **AVI files of any size**: OpenDML (AVI 2.0) files, made of RIFF parts of
-  up to 1 GB, play to the end, with exact jumps into any part. 1.0 stopped
-  after the first 1 GB. Files over 2 GB on 32-bit systems too.
-- **More AVI sound**: IMA ADPCM and Microsoft ADPCM (cameras, screen
-  recorders), u-law and A-law, and WAVE_FORMAT_EXTENSIBLE headers.
-- **QuickTime `.mov` files** (and MP4 files with these codecs): MPEG-4
-  ASP (DivX, Xvid) and Motion-JPEG video, as from cameras and
-  QuickTime-era encoders; PCM, u-law, A-law, Apple IMA4, MP3 and AC3
-  sound. The movie header may be at the start or the end; edit-list
-  delays are applied. H.264 and AAC are refused with a message. `make
-  MOV=0` leaves it out (~8 KB).
-- **Motion-JPEG AVI files without Huffman tables in their frames** (the
-  "AVI1" kind: Canon and other cameras, capture tools) play; 1.0 showed
-  them black. The JPEG standard's tables are used, as these files expect.
-- **DivX 5.0 files with GMC** (global motion compensation, an option of
-  DivX 5.0 build 413) play; their pictures broke up into blocks. That
-  encoder wrote GMC slightly differently from the standard; the bundled
-  Xvid now reads it as ffmpeg does (a small change, marked in its source).
-- `DIV5`/`DIV6` files are DivX 3, and refused as such; they were tried
-  as DivX 5 and stayed black.
-- **Interlaced MPEG-4 with quarter-pel**: the P-frames of such streams
-  (Samsung's `SEDG` cameras, other interlaced encoders) decode correctly;
-  Xvid left this case out and showed blocks. Their interlaced B-frames are
-  still not decoded right (see Not supported).
-- **Interlaced Motion-JPEG** (one JPEG a field, as capture cards and
-  QuickTime `mjpa` write it) plays at full height, the fields woven
-  together; 1.0 showed the first field only, at half height.
-- AVI video codecs known not to be MPEG-4 (Cinepak, DV, Indeo, WMV, ...)
-  are refused with a message instead of tried as MPEG-4; Samsung's `SEDG`
-  and other MPEG-4 names, and `IJPG` (JPEG), play.
-- **Bare MPEG-1/2 video streams** (`.m1v`, `.m2v`, `.mpv`; `file` says
-  "MPEG sequence"), SD and HD, timed by their GOP time codes so jumps
-  are exact; by the position in the file if the time codes are no good.
-  They have no sound.
-- **tinyvid.sh** knows these names, and when tinyvid's player can't play
-  a file it prints the ffmpeg command that makes a copy it can.
-- Tests: each new sound decoder is compared with ffmpeg's decoding; the
-  key and click tests wait for the player's window instead of a fixed time.
+**Two new players**
 
-Nothing changes for files 1.0 played: they are read the same way.
+- **mp4play**: MP4 and QuickTime files (`.mp4`, `.m4v`, `.mov`) with H.264 or
+  MPEG-4 video and AAC sound, besides what 1.1 played of them.
+- **wmvplay**: Windows Media files (`.wmv`, `.asf`) with WMV 7, 8 and 9, VC-1
+  and MS-MPEG4 video; WMA and WMA Pro sound.
+
+QuickTime files were aviplay's in 1.1 and are mp4play's now. `tinyvid` has all
+four players and picks the right one for each file.
+
+**More AVI files**
+
+- DivX 3 video, and WMA sound, which such films often have.
+- MPEG-1 and MPEG-2 video in AVI (`mpg1`, `mpg2`), as xvidcap and other old
+  screen recorders wrote it, also when the file is named `.mpg`.
+- tinyvid plays H.264, WMV and AAC in AVI files as well.
+- Unfinished recordings, and files with a damaged index or odd headers.
+
+**Picture and sound**
+
+- On a machine too slow for a film, frames are dropped and the sound keeps
+  going, in step with the picture. Before, the picture fell ever further
+  behind.
+- MPEG-4 films with B-frames: the picture was a frame late, and the last
+  picture was missing.
+- Damaged MPEG-4 films: broken blocks are hidden.
+- Interlaced MPEG-4 with B-frames decodes nearly exactly (it showed broken
+  pictures), and is deinterlaced.
+- AC3 films in AVI: after a jump the sound could be up to 32 ms late.
+- MPEG-2: HD films, and films marked as BT.709, have the right colours, and
+  4:3 and 16:9 films the right shape (they were 2 % too wide).
+- `mpegplay -s` works in films that have their sequence header only once.
+
+**For other programs**
+
+- `-c` takes commands on stdin, `-t` reports time and state, `-w` plays in
+  another program's window: see "For front ends" in the README.
+- `-b pulse|oss|tinyalsa` chooses the sound output. A PulseAudio server that
+  never answers no longer stops the player.
+
+## No GPL code
+
+1.1 contained three GPL decoders. MPEG-4 is now decoded by FFmpeg's decoder
+(LGPL). AC3 and MPEG-1/2 have new decoders of tinyvid's own under the zlib
+license, `ac3stereo.c` and `mpeg12dec.c`. They were written by an AI model
+(Claude) from the published standards, without other decoders' source;
+`PROVENANCE-ac3.md` and `PROVENANCE-mpeg12.md` say how.
+
+## Good to know when updating
+
+- **MPEG-1/2 needs more CPU**: about 1.7 times as much as in 1.1. That matters
+  on old PCs only: a current one decodes DVD video at several hundred frames a
+  second. Building with `make CFLAGS=-O2` helps a little.
+- AC3 streams of the non-standard "half rate" kind (below 32 kHz) and MPEG-1 D
+  pictures, both very rare, are no longer played.
 
 ## Downloads
 
 | file | for |
 |---|---|
-| `tinyvid-1.1.0-linux-i386-uclibc-static.tar.gz` | any 32-bit or 64-bit x86 Linux with X11: static, needs no libraries |
-| `tinyvid-1.1.0-linux-x86_64-glibc-dynamic.tar.gz` | 64-bit Linux with glibc and libX11 (the glibc version it needs is in BUILDINFO) |
-| `tinyvid-1.1.0-src.tar.gz` | the source both were built from |
+| `tinyvid-1.2.0-linux-i386-uclibc-static.tar.gz` | any 32-bit or 64-bit x86 Linux with X11: static, needs no libraries |
+| `tinyvid-1.2.0-linux-x86_64-glibc-dynamic.tar.gz` | 64-bit Linux with glibc and libX11 (the glibc version it needs is in BUILDINFO) |
+| `tinyvid-1.2.0-src.tar.gz` | the source both were built from |
 | `*.sha256` | SHA-256 checksum of each archive: `sha256sum -c FILE.sha256` |
 
-Each binary archive holds `aviplay`, `mpegplay`, `tinyvid` (both in one),
-`tinyvid.sh`, INSTALL, README, NOTICE, the licenses, BUILDINFO (how it was
-built) and SHA256SUMS for the programs.
+Each binary archive holds `aviplay`, `mp4play`, `wmvplay`, `mpegplay`,
+`tinyvid` (all of them in one), `tinyvid.sh`, INSTALL, README, NOTICE, the
+licenses, BUILDINFO (how it was built) and SHA256SUMS for the programs.
 
 ## What it plays
 
-- **aviplay**: AVI of any size (OpenDML too) and QuickTime `.mov` with
-  Xvid, DivX 4/5 and other MPEG-4 ASP video (B-frames and packed bitstreams
-  too), Motion-JPEG; MP3 (CBR and VBR), MPEG layer I/II, AC3, PCM,
-  u-law/A-law, IMA/MS ADPCM and Apple IMA4 sound.
-- **mpegplay**: MPEG-1 and MPEG-2 program streams: `.mpg`, `.vob`, VCD
-  `.dat`; MPEG audio, AC3 (mixed down to stereo) and DVD LPCM sound. Bare
-  MPEG-1/2 video streams: `.m1v`, `.m2v`.
-- **tinyvid**: both players in one program, which picks the player for each
-  file from its first bytes, so AVI and MPEG files can be mixed in one list.
-- **tinyvid.sh**: plays each file with the best player installed (mpv,
-  mplayer, ffplay, then tinyvid's).
+| player | files | video | sound |
+|---|---|---|---|
+| aviplay | AVI of any size | Xvid, DivX 3/4/5 and other MPEG-4, Motion-JPEG, MPEG-1/2 | MP3, MP2, AC3, WMA, PCM, u-law/A-law, ADPCM |
+| mp4play | MP4, QuickTime | H.264, MPEG-4, Motion-JPEG | AAC, MP3, AC3, PCM, u-law/A-law, IMA4 |
+| wmvplay | WMV, ASF | WMV 7/8/9, VC-1, MS-MPEG4, MPEG-4 | WMA, WMA Pro, MP3, PCM |
+| mpegplay | MPG, VOB, VCD `.dat`, `.m1v`, `.m2v` | MPEG-1, MPEG-2 | MPEG audio, AC3, DVD LPCM |
 
-## Features
-
-- Lip sync on a single thread, with the sound card as the clock; tested on
-  PulseAudio/PipeWire, OSS (including 128 ms-fragment ALSA emulation) and
-  direct ALSA.
-- Smooth picture and sound while the window is moved or resized: the player
-  never waits for the X server.
-- Exact jumps by key (10 s, 1 min, 10 min) or by clicking in the picture,
-  even with key frames far apart; pause, frame step.
-- Fullscreen, free resizing with the right aspect ratio (anamorphic 16:9
-  too), on-screen time and volume, help screen (`h`).
-- Volume in smooth steps, mute.
-- Subtitles from a `.srt` file next to the video: UTF-8, UTF-16 or
-  Windows-1252; `s` on/off, `z`/`x` to move them by 0.1 s. Western and
-  Central European languages.
-- Deinterlacing of interlaced MPEG-2 (DVD, TV recordings).
-- Several files in a row; files that can't be played are skipped.
-- If the sound device doesn't play (another program holds the sound card),
-  the film goes on without sound after 2 s; `m` tries again.
+All have exact jumps, pause and frame step, fullscreen, volume, subtitles from
+a `.srt` file, and deinterlacing. Press `h` for the keys.
 
 ## Not supported
 
-DivX 3 / MS-MPEG4 (refused with a message), MPEG transport streams (`.ts`),
-H.264/AAC (`.mp4`, `.mkv`, most `.mov` since about 2008), WMV, Flash
-video, Ogg Theora, Sorenson and Cinepak QuickTime video,
-DTS and 20/24-bit LPCM sound, DVD subtitles, Greek and Cyrillic subtitles,
-files with sound only. Interlaced (field-predicted) B-frames in MPEG-4
-are not decoded right; damaged MPEG-4 files are shown as they are, without
-the error concealment of bigger players. ffmpeg can convert such files to
-AVI or MPEG; tinyvid.sh prints the command, and README has more.
+Matroska (`.mkv`), MPEG transport streams (`.ts`), H.265, 10-bit H.264,
+interlaced VC-1, Flash video, Ogg Theora, the old Sorenson and Cinepak codecs,
+DTS sound, DVD subtitles, files with sound only. When ffmpeg can make a copy
+that plays, `tinyvid.sh` prints the command.
 
 ## License
 
-tinyvid's own code is under the zlib license. The programs contain the Xvid,
-libmpeg2 and liba52 decoders, which are under the GNU GPL version 2 or later,
-so the binaries are distributed under the GNU GPL version 2 or later. NOTICE
-in each archive lists all the code in them and its licenses.
+tinyvid's own code is under the zlib license. aviplay, mp4play, wmvplay and
+tinyvid contain FFmpeg's decoders, so as whole programs they are distributed
+under the GNU LGPL version 2.1 or later. mpegplay has no such code; the static
+build of it contains the C library, which is LGPL. NOTICE in each archive lists
+all the code and its licenses.
