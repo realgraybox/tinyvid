@@ -29,7 +29,8 @@ wmvplay only unless built with AC3=0)
     Written independently from the standard, ATSC A/52:2018; see
     PROVENANCE-ac3.md in the source.
 
-mpeg12dec.c (MPEG-1/2 video decoder; mpegplay and tinyvid)
+mpeg12dec.c (MPEG-1/2 video decoder; mpegplay, tinyvid, and aviplay unless
+built with AVI_MPEG12=0)
     Copyright (C) 2026 M. Glargaard, aka graybox. zlib license (LICENSE).
     Written independently from the standard, ITU-T H.262; see
     PROVENANCE-mpeg12.md in the source.

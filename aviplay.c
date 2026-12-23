@@ -30,7 +30,8 @@
  *          and through it too, when built with them:
  *          DivX 3 (MS-MPEG4 v3): WITH_DIVX3; H.264: WITH_H264;
  *          WMV 7/8/9, VC-1 and MS-MPEG4 v1-3: WITH_VC1,
- *          Motion-JPEG through stb_image when built with WITH_MJPEG
+ *          Motion-JPEG through stb_image when built with WITH_MJPEG,
+ *          MPEG-1/2 in AVI (mpeg12dec.c) with WITH_MPEG12
  *   audio: MPEG-1/2 Layer III (minimp3), Layer I/II with WITH_MP2,
  *          AC3 (ac3stereo.c) unless built with NO_AC3, uncompressed PCM
  *          (8/16 bit), u-law and A-law, IMA and Microsoft ADPCM, WMA
@@ -55,6 +56,9 @@
 
 #ifndef NO_AC3
 #include "ac3stereo.h"
+#endif
+#ifdef WITH_MPEG12
+#include "mpeg12dec.h"
 #endif
 #include "player.h"
 
@@ -148,7 +152,7 @@ static foff_t fpos_of(FILE *f)
 
 #define AVIIF_KEYFRAME 0x10
 enum { KEY_NO, KEY_YES, KEY_UNKNOWN };
-enum { VC_NONE, VC_MPEG4, VC_MJPEG, VC_DIVX3, VC_MSMPEG4, VC_H264, VC_WMV, VC_OTHER };
+enum { VC_NONE, VC_MPEG4, VC_MJPEG, VC_DIVX3, VC_MSMPEG4, VC_H264, VC_WMV, VC_MPEG12, VC_OTHER };
 enum { AC_NONE, AC_PCM, AC_LAW, AC_MPA, AC_AC3, AC_IMA, AC_MSADPCM, AC_IMA4, AC_WMA, AC_AAC };
 #define TAG_IMA4 0x10000            /* Apple IMA4 (QuickTime; no WAVE tag) */
 #define TAG_AAC  0x00FF             /* AAC: one access unit a chunk (MP4) */
@@ -283,9 +287,12 @@ static int video_codec_of(uint32_t fcc)
         return VC_H264;
     if (fourcc_in(fcc, "WMV1 WMV2 WMV3 WVC1 WMVA "))
         return VC_WMV;              /* WMV 7, 8, 9; VC-1 */
+    /* MPEG-1/2; 0x10000001 and 2 are what some programs write */
+    if (fourcc_in(fcc, "MPG1 MPG2 MPEG PIM1 PIM2 ") || fcc == 0x10000001 || fcc == 0x10000002)
+        return VC_MPEG12;
     /* other codecs whose names are known: not tried as MPEG-4 */
     if (fourcc_in(fcc, "CVID DVSD DV25 DV50 DVHD DVSL CDVC IV31 IV32 IV41 IV50 "
-                       "MSVC CRAM WHAM MRLE RLE  HFYU FFV1 MPG1 MPG2 PIM1 "
+                       "MSVC CRAM WHAM MRLE RLE  HFYU FFV1 "
                        "H263 I263 M263 U263 VP30 VP31 VP50 "
                        "VP60 VP61 VP62 VP70 TSCC ZMBV CSCD MSZH ZLIB SVQ1 SVQ3 "
                        "THEO LAGS TM20 ULTI QPEG VCR1 VCR2 AASC FPS1 3IV1 "))
@@ -843,6 +850,15 @@ static int avi_open(const char *path)
 static int avi_setup(const char *path)
 {
     avi.vcodec = video_codec_of(avi.fourcc);
+    if (avi.vcodec == VC_MPEG12) {
+        if ((avi.fourcc >> 8) == 0x100000)
+            avi.fourcc = 'M' | 'P' << 8 | 'G' << 16 |
+                         ((avi.fourcc & 0xff) == 1 ? '1' : '2') << 24;
+#ifdef WITH_MPEG12
+        if (avi.mov || avi.asf)     /* in AVI files only */
+#endif
+            avi.vcodec = VC_OTHER;
+    }
 #ifndef WITH_VC1
     if (avi.vcodec == VC_MSMPEG4 || avi.vcodec == VC_WMV) {
         fprintf(stderr, avi.asf ? "%s: %s video (%.4s) was not compiled in (make VC1=1)\n"
@@ -1013,7 +1029,11 @@ static struct {
     int      par_n, par_d;          /* FFmpeg: the pixel aspect shown */
     long long held;                 /* MPEG-4: 1 + the sample whose picture was
                                        shown before the decoder gave it out */
-    double   pic_pts;               /* FFmpeg: the time of the picture decoded */
+#ifdef WITH_MPEG12
+    m12_dec *m12;                   /* MPEG-1/2 */
+    int      need_key;              /* after a jump: show nothing before an I picture */
+#endif
+    double   pic_pts;               /* FFmpeg, MPEG-1/2: the time of the picture decoded */
     int      late;                  /* this frame won't be shown: no picture */
     uint8_t *buf;                   /* compressed frame (+ padding) */
     int      next;                  /* next chunk to decode */
@@ -1344,12 +1364,163 @@ static int ffv_frame(int i, const uint8_t *bs, int len)
     return 1;
 }
 
+#ifdef WITH_MPEG12
+/* The type of chunk i's picture, or 0: from its picture header */
+static int mpeg12_type(int i)
+{
+    const chunk_t *c = &avi.v.c[i];
+    uint8_t b[1024];
+    size_t n = c->size < sizeof(b) ? c->size : sizeof(b), j;
+
+    if (n < 6 || seek_to(avi.f, c->pos) != 0 || fread(b, 1, n, avi.f) != n)
+        return 0;
+    for (j = 0; j + 5 < n; j++)
+        if (b[j] == 0 && b[j + 1] == 0 && b[j + 2] == 1 && b[j + 3] == 0)
+            return (b[j + 5] >> 3) & 7;
+    return 0;
+}
+
+/* MPEG-1/2, a picture a chunk, in decoding order. mpeg12dec.c holds an I or
+ * P picture back until it knows that no B picture goes before it, and takes a
+ * picture as complete when something else follows. So each chunk is given an
+ * end of its own: a GOP start code, or, if the file has no B pictures, a
+ * sequence end code, at which the picture comes out at once. Then a chunk
+ * gives one picture: its own, or with B pictures the one that is shown a
+ * frame before it. */
+static void mpeg12_sequence(void)
+{
+    const m12_seq *s = m12_sequence(V.m12);
+
+    if (s->width != VI.width || s->height != VI.height)
+        vid_set_size(s->width, s->height);
+    if (s->par_num != s->par_den)
+        vid_set_aspect((double)s->width * s->par_num / ((double)s->height * s->par_den));
+    else
+        vid_set_aspect(avi_aspect());
+}
+
+static int mpeg12_frame(int i, uint8_t *bs, int len)
+{
+    int shown = 0;
+
+    if (V.discont) {
+        m12_reset(V.m12, 1);
+        V.discont = 0;
+        V.need_key = 1;
+    }
+    if (i >= avi.v.n) {
+        m12_flush(V.m12);
+    } else {
+        static const uint8_t end[8] = { 0, 0, 1, 0xB7, 0, 0, 1, 0xB7 };
+        if (mpeg12_type(i) == M12_B)
+            avi.v_delay = 1;
+        memcpy(bs + len, end, 8);   /* (V.buf has room) */
+        if (avi.v_delay)
+            bs[len + 3] = bs[len + 7] = 0xB8;
+        m12_feed(V.m12, bs, len + 8, i);
+    }
+    for (;;) {
+        const m12_frame *p;
+        long f = i - avi.v_delay;
+
+        switch (m12_next(V.m12)) {
+        case M12_SEQUENCE:
+            mpeg12_sequence();
+            break;
+        case M12_PICTURE:           /* late: nothing refers to a B picture */
+            if (V.late && m12_type(V.m12) == M12_B)
+                m12_skip(V.m12);
+            break;
+        case M12_FRAME:
+            p = m12_frame_get(V.m12);
+            if (V.need_key && p->type != M12_I)
+                break;              /* after a jump: B pictures without their past */
+            V.need_key = 0;
+            V.pic_pts = f / avi.fps;
+            if (!VF.buf || p->skipped || V.pic_pts < VF.skip_before)
+                break;
+            VF.interlaced = p->interlaced;
+            m12_to_rgb(V.m12, p, VF.buf, VF.stride,
+                       VF.format == PIX_BGRA32 ? M12_BGRA32 :
+                       VF.format == PIX_RGB565 ? M12_RGB565 : M12_RGB555);
+            shown = 1;
+#ifdef TINYVID_TRACE
+            {
+                uint32_t crc = 0;
+                int y;
+                for (y = 0; y < VI.height; y++)
+                    crc = trace_crc(crc, p->plane[0] + (size_t)y * p->stride[0], (size_t)VI.width);
+                fprintf(stderr, "TRACE h264 frame %ld luma %08x pts %.3f\n", f, (unsigned)crc, V.pic_pts);
+            }
+#endif
+            break;
+        default:                    /* M12_MORE, M12_END, M12_ERROR */
+            return shown;
+        }
+    }
+}
+
+/* When the file is opened: the size and shape from the sequence header, and
+ * whether there are B pictures */
+static int mpeg12_open(void)
+{
+    int i, seen = 0;
+
+    V.m12 = m12_create();
+    if (!V.m12)
+        return -1;
+    for (i = 0; i < avi.v.n; i++)   /* the index of such files is often wrong */
+        avi.v.c[i].key = KEY_UNKNOWN;
+    for (i = 0; i < avi.v.n && seen < 50 && i < 500; i++) {
+        int type = mpeg12_type(i);
+        seen += type != 0;
+        if (type == M12_B) {
+            avi.v_delay = 1;
+            break;
+        }
+    }
+    for (i = 0; i < avi.v.n && i < 25 && !m12_sequence(V.m12)->width; i++)
+        if (avi.v.c[i].size && chunk_read(&avi.v, i, V.buf) == 0)
+            mpeg12_frame(i, V.buf, (int)avi.v.c[i].size);
+    if (m12_sequence(V.m12)->width && !m12_sequence(V.m12)->decodable) {
+        msg("this kind of MPEG video is not supported\n");
+        return -1;
+    }
+    V.discont = 1;
+    return 0;
+}
+
+/* Is frame f there after a jump to the key chunk k? The B pictures that
+ * follow k in the file are shown before it, and need what is before k. */
+static int mpeg12_reaches(int k, int f)
+{
+    int j = k + 1;
+    while (j < avi.v.n && j <= f + 1 && mpeg12_type(j) == M12_B)
+        j++;
+    return j - 1 <= f;
+}
+#endif
+
+/* Do pictures come out later than their chunks? */
+static int vc_delayed(void)
+{
+#ifdef WITH_MPEG12
+    if (avi.vcodec == VC_MPEG12)
+        return 1;
+#endif
+    return vc_ffv();
+}
+
 /* Decode video chunk i into VF. Returns 1 if it holds a new picture.
  * Before the picture buffers exist, only the stream headers are read. */
 static int video_decode(int i)
 {
     const chunk_t *c;
 
+#ifdef WITH_MPEG12
+    if (avi.vcodec == VC_MPEG12 && i >= avi.v.n)
+        return mpeg12_frame(i, NULL, 0);
+#endif
     if (vc_ffv() && i >= avi.v.n)
         return ffv_frame(i, NULL, 0);
     c = &avi.v.c[i];
@@ -1375,6 +1546,10 @@ static int video_decode(int i)
 #ifdef WITH_MJPEG
     if (avi.vcodec == VC_MJPEG)
         return V.late ? 0 : mjpeg_decode(V.buf, (int)c->size);
+#endif
+#ifdef WITH_MPEG12
+    if (avi.vcodec == VC_MPEG12)
+        return mpeg12_frame(i, V.buf, (int)c->size);
 #endif
     if (vc_ffv())
         return ffv_frame(i, V.buf, (int)c->size);
@@ -1409,6 +1584,10 @@ static void mpeg4_headers(void)
 static int video_open(void)
 {
     V.buf = xrealloc(NULL, (size_t)avi.v.max + 64);
+#ifdef WITH_MPEG12
+    if (avi.vcodec == VC_MPEG12)
+        return mpeg12_open();
+#endif
     if (!vc_ffv())
         return 0;
     if (ffv_open() < 0)
@@ -1421,6 +1600,9 @@ static int video_open(void)
 static void video_close(void)
 {
     ffv_destroy(V.ffv);
+#ifdef WITH_MPEG12
+    m12_destroy(V.m12);
+#endif
     free(V.buf);
     memset(&V, 0, sizeof(V));
 }
@@ -1436,6 +1618,10 @@ static int video_is_key(int i)
         c->key = KEY_NO;
         if (avi.vcodec == VC_MJPEG)
             c->key = c->size ? KEY_YES : KEY_NO;
+#ifdef WITH_MPEG12
+        else if (avi.vcodec == VC_MPEG12)
+            c->key = mpeg12_type(i) == M12_I ? KEY_YES : KEY_NO;
+#endif
         else if (avi.vcodec == VC_DIVX3)    /* picture type 0: I-frame */
             c->key = c->size && seek_to(avi.f, c->pos) == 0 &&
                      fread(b, 1, 1, avi.f) == 1 && (b[0] >> 6) == 0 ? KEY_YES : KEY_NO;
@@ -1465,6 +1651,12 @@ static double avi_seek(double t, double from)
     k = f;
     while (k > 0 && !video_is_key(k))
         k--;
+#ifdef WITH_MPEG12
+    if (avi.vcodec == VC_MPEG12 && k > 0 && avi.v_delay && !mpeg12_reaches(k, f))
+        do
+            k--;
+        while (k > 0 && !video_is_key(k));
+#endif
     V.next = k;
     V.discont = 1;
     /* Jumping forward must not land before where we are. */
@@ -1484,7 +1676,7 @@ static int avi_video(double *pts)
     double t;
     int r, end = avi.v.n;
 
-    if (vc_ffv())                   /* then the pictures the decoder holds */
+    if (vc_delayed())               /* then the pictures the decoder holds */
         end += avi.v_delay;
     if (V.next >= end)
         return -1;
@@ -1508,7 +1700,7 @@ static int avi_video(double *pts)
     V.late = t < VF.skip_before;
     r = video_decode(V.next++);
     V.late = 0;
-    if (r == 1 && vc_ffv())
+    if (r == 1 && vc_delayed())
         *pts = V.pic_pts;           /* the picture's own time */
     return r;
 }

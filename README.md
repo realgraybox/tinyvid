@@ -11,7 +11,7 @@ picture and sound stay together. They build with gcc 3.4 and uClibc as small
 static binaries as well as with a current glibc.
 
     aviplay     AVI of any size (OpenDML too): Xvid, DivX 4/5 (MPEG-4 ASP),
-                DivX 3, Motion-JPEG; MP3, MP2, AC3, WMA, PCM, u-law/A-law,
+                DivX 3, Motion-JPEG, MPEG-1/2; MP3, MP2, AC3, WMA, PCM, u-law/A-law,
                 IMA/MS ADPCM sound
     mp4play     MP4 and QuickTime (.mp4, .m4v, .mov): H.264, MPEG-4 ASP,
                 Motion-JPEG; AAC, MP3, AC3, PCM, u-law/A-law, Apple IMA4
@@ -35,7 +35,7 @@ files in a row.
 
 | Player | Plays | Decoders | State |
 |---|---|---|---|
-| aviplay | AVI (OpenDML too) with MPEG-4 ASP, DivX 3 or MJPEG video | FFmpeg 0.6.7's MPEG-4 and MS-MPEG4 decoders, minimp3, ac3stereo.c, wmadec.c, stb_image | done |
+| aviplay | AVI (OpenDML too) with MPEG-4 ASP, DivX 3, MJPEG or MPEG-1/2 video | FFmpeg 0.6.7's MPEG-4 and MS-MPEG4 decoders, mpeg12dec.c, minimp3, ac3stereo.c, wmadec.c, stb_image | done |
 | mp4play | MP4 and QuickTime with H.264, MPEG-4 ASP or MJPEG video | FFmpeg 0.6.7's H.264 and MPEG-4 decoders, aacdec.c, minimp3, ac3stereo.c, stb_image | done |
 | wmvplay | ASF (.wmv, .asf) with WMV 7/8/9, VC-1, MS-MPEG4 or MPEG-4 ASP video | FFmpeg 0.6.7's WMV 7/8, MS-MPEG4 and MPEG-4 decoders, FFmpeg 0.7.17's VC-1 decoder, wmadec.c, wmapro.c, minimp3, ac3stereo.c | done |
 | mpegplay | MPEG-1/2 program streams (.mpg, .vob, .dat), video streams (.m1v, .m2v) | mpeg12dec.c, ac3stereo.c, minimp3 | done |
@@ -72,6 +72,7 @@ libxvid and libmp3lame, `-c:v libxvid -c:a libmp3lame` works as well.
     make WMAPRO=0           # wmvplay without WMA Pro sound, ~20 KB less
     make AVI_H264=1         # aviplay with H.264 AVI files too, ~150 KB more
     make VC1=0              # wmvplay without WMV 7/8/9 and VC-1, ~100 KB less
+    make AVI_MPEG12=0       # aviplay without MPEG-1/2 video in AVI files, ~20 KB less
     make AVI_VC1=1          # aviplay with WMV and MS-MPEG4 v1/v2 AVI files too
     make AVI_AAC=1          # aviplay with AAC sound in AVI files (as mp4play's)
     make AVI_MOV=1          # aviplay with MP4 and QuickTime files too (as mp4play,
@@ -114,7 +115,7 @@ compiled by this Makefile with the same compiler and flags, FFmpeg's (in
 tree builds for 32- and 64-bit. Unused code (FFmpeg's other codecs, unused
 audio paths) is dropped by `--gc-sections`.
 
-Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 371 KB, mp4play
+Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 387 KB, mp4play
 477 KB, wmvplay 492 KB, mpegplay 151 KB, tinyvid 696 KB (about 16 KB less each with
 `SMALL_FONTS=1`). Of mp4play, the H.264 decoder is about 150 KB; of wmvplay,
 the WMV decoders about 100 KB (all share FFmpeg's common parts). The options
@@ -273,6 +274,7 @@ pictures are interlaced; Xvid and DivX films are progressive almost always.
 | video | MPEG-4 ASP: Xvid, DivX 4/5, FMP4 (B-frames, packed bitstreams, quarter-pel and GMC too) |
 | | DivX 3 / MS-MPEG4 v3 (`DIV3`, `MP43`, `DIV4`, `DIV5`, `DIV6`, `AP41`, ...); not with `make DIVX3=0` |
 | | Motion-JPEG with `make MJPEG=1`, interlaced too (a JPEG a field: capture cards, `mjpa`), and without Huffman tables in the frames ("AVI1") |
+| | MPEG-1 and MPEG-2 (`mpg1`, `mpg2`: old screen recorders such as xvidcap, some capture cards), with mpegplay's decoder; not with `make AVI_MPEG12=0`. xvidcap often named such AVI files `.mpg`: they play all the same |
 | sound | MP3 (CBR and VBR), AC3 (mixed down to stereo; not with `make AC3=0`) |
 | | WMA v1 and v2 (Windows Media Audio, `0x160`, `0x161`: DivX 3 films); not with `make WMA=0` |
 | | uncompressed PCM 8/16 bit, u-law, A-law, IMA ADPCM, Microsoft ADPCM |

@@ -1,6 +1,6 @@
 # tinyvid - small video players for X11
 #
-#   aviplay   AVI (OpenDML too): Xvid/DivX 4/5, DivX 3, MJPEG; MP3, MP2,
+#   aviplay   AVI (OpenDML too): Xvid/DivX 4/5, DivX 3, MJPEG, MPEG-1/2; MP3, MP2,
 #             AC3, WMA, PCM, u-law/A-law, IMA/MS ADPCM
 #   mp4play   MP4 and QuickTime (.mp4, .m4v, .mov): H.264, Xvid/DivX, MJPEG;
 #             AAC, MP3, MP2, AC3, PCM, u-law/A-law, IMA4
@@ -31,6 +31,8 @@
 #   make VC1=0                wmvplay: no WMV 7/8/9 or VC-1 (FFmpeg, ~100 KB
 #                             less): MS-MPEG4 v3
 #                             and MPEG-4 ASP files only
+#   make AVI_MPEG12=0         aviplay: no MPEG-1/2 video in AVI files (~20 KB
+#                             less)
 #   make AVI_VC1=1            aviplay: WMV 7/8/9 and VC-1 AVI files too
 #   make AVI_AAC=1            aviplay: AAC sound in AVI files too
 #   make AVI_MOV=1            aviplay: MP4 and QuickTime files too, as mp4play
@@ -82,6 +84,7 @@ H264    ?= 1
 AVI_H264 ?= 0
 VC1     ?= 1
 AVI_VC1 ?= 0
+AVI_MPEG12 ?= 1
 AVI_AAC ?= 0
 AVI_MOV ?= 0
 MULTI_WMV ?= 1
@@ -165,6 +168,10 @@ endif
 ifeq ($(AVI_VC1),1)
     AVI_DEFS += -DWITH_VC1
 endif
+ifeq ($(AVI_MPEG12),1)
+    AVI_DEFS += -DWITH_MPEG12
+    AVI_CODECS += $(O)/mpeg12dec.o
+endif
 ifeq ($(AVI_AAC),1)
     AVI_DEFS += -DWITH_AAC
     AVI_CODECS += $(O)/aacdec.o
@@ -211,7 +218,7 @@ LDLIBS += $(X11_EXT) $(X11_LIBS) -lm
 
 # The options of this build, kept in $(O)/config: when they change, every
 # object is rebuilt (make STATIC=1 after make, or make release MJPEG=1 ...).
-CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(DIVX3)|$(WMA)|$(WMAPRO)|$(MP2)|$(AC3)|$(AAC)|$(H264)|$(AVI_H264)|$(VC1)|$(AVI_VC1)|$(AVI_AAC)|$(AVI_MOV)|$(MULTI_WMV)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
+CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(DIVX3)|$(WMA)|$(WMAPRO)|$(MP2)|$(AC3)|$(AAC)|$(H264)|$(AVI_H264)|$(VC1)|$(AVI_VC1)|$(AVI_MPEG12)|$(AVI_AAC)|$(AVI_MOV)|$(MULTI_WMV)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
 CONFIG_STAMP = $(O)/config
 $(shell mkdir -p $(O); echo '$(subst ','',$(CONFIG))' > $(O)/config.new; \
         if cmp -s $(O)/config.new $(O)/config; then rm -f $(O)/config.new; \
@@ -272,14 +279,14 @@ mpegplay: $(O)/mpegplay.o $(PLAYER_OBJS) $(O)/mpeg12dec.o $(O)/ac3stereo.o $(CON
 mp4play: $(O)/mp4play.o $(MP4_CODECS) $(PLAYER_OBJS) $(AVI_AC3) $(CONFIG_STAMP)
 	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $(LINKED) $(LDLIBS)
 
-$(O)/mp4play.o: aviplay.c ac3stereo.h quicktime.c aacdec.h ffvdec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
+$(O)/mp4play.o: aviplay.c ac3stereo.h mpeg12dec.h quicktime.c aacdec.h ffvdec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(MP4_DEFS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
 # wmvplay: aviplay.c for ASF files
 wmvplay: $(O)/wmvplay.o $(WMV_CODECS) $(PLAYER_OBJS) $(AVI_AC3) $(CONFIG_STAMP)
 	$(CC) $(BASE) $(CFLAGS) $(LDBASE) $(LDFLAGS) -o $@ $(LINKED) $(LDLIBS)
 
-$(O)/wmvplay.o: aviplay.c ac3stereo.h asf.c wmadec.h wmapro.h ffvdec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
+$(O)/wmvplay.o: aviplay.c ac3stereo.h mpeg12dec.h asf.c wmadec.h wmapro.h ffvdec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(WMV_DEFS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
 # (FFmpeg's public headers only: not its internal config)
@@ -311,7 +318,7 @@ $(O)/video/player.o: video/player.c video/player.h audio/audio.h third_party/xbm
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
-$(O)/aviplay.o: aviplay.c ac3stereo.h quicktime.c wmadec.h ffvdec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
+$(O)/aviplay.o: aviplay.c ac3stereo.h mpeg12dec.h quicktime.c wmadec.h ffvdec.h video/player.h third_party/minimp3.h third_party/stb_image.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(AVI_DEFS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
 $(O)/mpegplay.o: mpegplay.c mpeg12dec.h ac3stereo.h video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP) | $(O)
@@ -327,7 +334,7 @@ tinyvid: $(O)/tinyvid.o $(O)/multi/aviplay.o $(MULTI_CODECS) $(O)/multi/mpegplay
 $(O)/tinyvid.o: tinyvid.c video/player.h Makefile $(CONFIG_STAMP) | $(O)
 	$(CC) $(CPPFLAGS) $(MULTI_NO) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
-$(O)/multi/aviplay.o: aviplay.c ac3stereo.h quicktime.c asf.c wmadec.h wmapro.h aacdec.h ffvdec.h video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP)
+$(O)/multi/aviplay.o: aviplay.c ac3stereo.h mpeg12dec.h quicktime.c asf.c wmadec.h wmapro.h aacdec.h ffvdec.h video/player.h third_party/minimp3.h Makefile $(CONFIG_STAMP)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) -DTINYVID_MULTI $(MULTI_DEFS) $(BASE) $(CFLAGS) $(WARN) -std=c99 -c -o $@ $<
 
@@ -389,7 +396,7 @@ SHA256SUM ?= sha256sum
 release: $(PLAYERS) tinyvid
 	@VERSION="$(VERSION)" CC="$(CC)" O="$(O)" STATIC="$(STATIC)" UPX="$(UPX)" \
 	 SHA256SUM="$(SHA256SUM)" CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)" \
-	 OPTIONS="STATIC=$(STATIC) XSHM=$(XSHM) MJPEG=$(MJPEG) DIVX3=$(DIVX3) WMA=$(WMA) WMAPRO=$(WMAPRO) MP2=$(MP2) AC3=$(AC3) AAC=$(AAC) H264=$(H264) AVI_H264=$(AVI_H264) VC1=$(VC1) AVI_VC1=$(AVI_VC1) AVI_AAC=$(AVI_AAC) AVI_MOV=$(AVI_MOV) MULTI_WMV=$(MULTI_WMV) SMALL_FONTS=$(SMALL_FONTS) AUDIO=$(strip $(AUDIO))" \
+	 OPTIONS="STATIC=$(STATIC) XSHM=$(XSHM) MJPEG=$(MJPEG) DIVX3=$(DIVX3) WMA=$(WMA) WMAPRO=$(WMAPRO) MP2=$(MP2) AC3=$(AC3) AAC=$(AAC) H264=$(H264) AVI_H264=$(AVI_H264) VC1=$(VC1) AVI_VC1=$(AVI_VC1) AVI_MPEG12=$(AVI_MPEG12) AVI_AAC=$(AVI_AAC) AVI_MOV=$(AVI_MOV) MULTI_WMV=$(MULTI_WMV) SMALL_FONTS=$(SMALL_FONTS) AUDIO=$(strip $(AUDIO))" \
 	 sh tools/release.sh
 
 # Source archive of what is checked in (git archive), with its .sha256.

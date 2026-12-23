@@ -511,9 +511,14 @@ awk '/^TRACE h264 frame/ { if (n++ && $6 != last && !t) t = $8; last = $6 } END 
 echo "== MPEG-4: dropped frames (empty chunks) after the first picture: it is shown at once"
 timeout 2 ./aviplay-sim $C/xvid_mp3.avi 2>tests/trace.txt || true
 awk '/^TRACE pts/ { print "first picture at", substr($2, 5); exit }' tests/trace.txt
-echo "== damaged MPEG-4 and DivX 3 files, under AddressSanitizer: no errors, no hang"
+A12="ffmpeg -v error -y -f lavfi -i testsrc2=size=398x290:rate=25"
+[ -f $C/avi_mpg1.avi ] || $A12 -t 8 -c:v mpeg1video -q:v 4 -bf 0 -g 12 -vtag mpg1 $C/avi_mpg1.avi
+[ -f $C/avi_mpg2.avi ] || $A12 -t 8 -c:v mpeg2video -q:v 4 -bf 2 -g 15 -vtag mpg2 $C/avi_mpg2.avi
+[ -f $C/avi_mpg1_drop.avi ] || $A12 -t 8 -vf "select=mod(n+1\\,10)" -c:v mpeg1video -q:v 4 -bf 0 \
+    -g 12 -vtag 0x10000001 $C/avi_mpg1_drop.avi
+echo "== damaged MPEG-4, DivX 3 and MPEG-1/2 AVI files, under AddressSanitizer: no errors, no hang"
 make -s O=build-asan aviplay-sim CFLAGS="-fsanitize=address -fno-omit-frame-pointer -g" LDFLAGS="-fsanitize=address"
-for f in m4_packed m4_qpel m4_gmc m4_part m4_ilace m4_div3; do
+for f in m4_packed m4_qpel m4_gmc m4_part m4_ilace m4_div3 avi_mpg1 avi_mpg2; do
     for seed in 1 2 3; do
         python3 tests/damage.py $C/$f.avi tests/damaged.avi $seed
         r=0; timeout 20 ./aviplay-sim -n -s 1 tests/damaged.avi 2>tests/trace.txt || r=$?
@@ -702,6 +707,19 @@ python3 tests/m12check.py tests/m12dump ${M12KIT:--} $C/m12 || true
 gcc -O2 -I. -o tests/idcttest tests/idcttest.c -lm && tests/idcttest | tail -1
 gcc -g -O1 -I. -fsanitize=address,undefined -o tests/m12fuzz tests/m12fuzz.c mpeg12dec.c
 tests/m12fuzz 0 1000 $C/m12/m1_b.m1v $C/m12/m2_lace.m2v $C/m12/m2_ivlc.m2v $C/m12/m2_422.m2v 2>&1 | tail -1
+
+echo "== MPEG-1/2 video in AVI (as old screen recorders write it): each picture at its time"
+make -s aviplay-sim
+for f in avi_mpg1 avi_mpg2 avi_mpg1_drop; do
+    ffmpeg -v error -y -i $C/$f.avi -c:v copy -f mpeg2video tests/es.m2v 2>/dev/null
+    for s in 0 2.4 2.48 3.36; do
+        timeout 2 ./aviplay-sim -s $s $C/$f.avi 2>tests/trace.txt || true
+        [ $s = 0 ] && grep fps tests/trace.txt
+        echo "  -s $s: $(python3 tests/mpeg12avi.py tests/m12dump tests/es.m2v tests/trace.txt \
+            $(case $f in *drop) echo 10;; esac))"
+    done
+done
+rm -f tests/es.m2v
 
 echo "== mpegplay: controls, two files, under AddressSanitizer"
 rm -f mpegplay-sim
