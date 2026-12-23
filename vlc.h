@@ -22,7 +22,7 @@
 
 /*
  * vlc.h: a bit reader and variable-length code tables, for the decoders
- * that come with aviplay (msmpeg4.c, wmadec.c); included by them.
+ * that come with aviplay (wmadec.c, wmapro.c, aacdec.c); included by them.
  *
  * A code table is given in the order of its codes, which must be a
  * complete prefix code: then each code follows from the one before and

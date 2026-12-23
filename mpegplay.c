@@ -25,8 +25,8 @@
  *   files: MPEG-1 and MPEG-2 program streams (.mpg, .mpeg, .vob), VCD
  *          .dat files (RIFF CDXA sectors), MPEG-1/2 video streams without
  *          a program stream around them (.m1v, .m2v: no sound)
- *   video: MPEG-1 and MPEG-2 through libmpeg2
- *   sound: MPEG audio layer I/II/III (minimp3), AC3 (liba52), DVD LPCM
+ *   video: MPEG-1 and MPEG-2 (mpeg12dec.c)
+ *   sound: MPEG audio layer I/II/III (minimp3), AC3 (ac3stereo.c), DVD LPCM
  *          (16 bit)
  *
  * The file is read by two cursors, one taking the picture stream's packets
@@ -50,9 +50,8 @@
 #include <string.h>
 #include <sys/types.h>
 
-#include "mpeg2.h"
-#include "mpeg2convert.h"
-#include "a52.h"
+#include "mpeg12dec.h"
+#include "ac3stereo.h"
 #include "player.h"
 
 #define MINIMP3_IMPLEMENTATION      /* with layer I and II: MPEG files' sound */
@@ -260,8 +259,8 @@ static struct {
 } ES;
 
 /* Frame rate of a sequence header's frame_rate_code: 1-8 are MPEG's,
- * 9-13 the unofficial ones libmpeg2 knows too (Xing 15 fps; the
- * "economy rates" 5, 10, 12, 15 fps of webcam and capture software) */
+ * 9-13 unofficial ones, which mpeg12dec.c takes the same way (Xing 15 fps;
+ * the "economy rates" 5, 10, 12, 15 fps of webcam and capture software) */
 static void es_rate(int code)
 {
     static const int n[14] = { 25, 24000, 24, 25, 30000, 30, 50, 60000, 60,
@@ -525,135 +524,123 @@ static double pts_to_t(int64_t pts)
  * ====================================================================== */
 
 static struct {
-    mpeg2dec_t          *dec;
-    const mpeg2_info_t  *info;
-    int                  have_seq;  /* a sequence header has been seen */
-    int                  rgb;       /* conversion set up for this sequence */
-    int                  need_key;  /* after a jump: show nothing before an I picture */
-    int                  flushed;   /* end of file: sequence end code fed */
-    int64_t              next_pts;  /* expected time stamp of the next picture */
-    int64_t              frame_dur; /* in 90 kHz */
+    m12_dec *dec;
+    int      have_seq;              /* a sequence header has been seen */
+    int      need_key;              /* after a jump: show nothing before an I picture */
+    int64_t  next_pts;              /* expected time stamp of the next picture */
+    int64_t  frame_dur;             /* in 90 kHz */
 } M;
-
-static const uint8_t seq_end[4] = { 0, 0, 1, 0xB7 };
 
 static void new_sequence(void)
 {
-    const mpeg2_sequence_t *s = M.info->sequence;
-    unsigned int pw = 1, ph = 1;
+    const m12_seq *s = m12_sequence(M.dec);
 
-    M.rgb = 0;
-    if (VF.buf) {
-        mpeg2_convert_t *conv = VF.format == PIX_BGRA32 ? mpeg2convert_rgb32
-                              : VF.format == PIX_RGB565 ? mpeg2convert_rgb16
-                              : mpeg2convert_rgb15;
-        M.rgb = mpeg2_convert(M.dec, conv, NULL) == 0;
-        if (!M.rgb)
-            msg("unsupported picture format %ux%u\n", s->width, s->height);
+    if (VF.buf && !s->decodable)
+        msg("unsupported picture format %dx%d\n", s->width, s->height);
+    F.mpeg2 = s->mpeg2;
+    F.byte_rate = (unsigned)s->byte_rate;
+    vid_set_size(s->width, s->height);
+    if (s->fps_num) {
+        M.frame_dur = (int64_t)PTS_HZ * s->fps_den / s->fps_num;
+        VI.fps = (double)s->fps_num / s->fps_den;
+    } else {
+        M.frame_dur = PTS_HZ / 25;
+        VI.fps = 25;
     }
-    F.mpeg2 = (s->flags & SEQ_FLAG_MPEG2) != 0;
-    F.byte_rate = s->byte_rate;
-    vid_set_size((int)s->picture_width, (int)s->picture_height);
-    if (s->frame_period)
-        M.frame_dur = s->frame_period / 300;        /* 27 MHz -> 90 kHz */
-    VI.fps = s->frame_period ? 27000000.0 / s->frame_period : 25;
-    mpeg2_guess_aspect(s, &pw, &ph);
-    if (pw && ph && s->picture_height)
-        vid_set_aspect((double)s->picture_width * pw / ((double)s->picture_height * ph));
+    vid_set_aspect((double)s->width * s->par_num / ((double)s->height * s->par_den));
 }
 
-/* Copy the picture to show into VF (rows of the coded width there). */
-static void copy_picture(const uint8_t *src)
+/* Put the picture to show into VF. */
+static void copy_picture(const m12_frame *f)
 {
-    const mpeg2_sequence_t *s = M.info->sequence;
-    int y, bpp = VF.bpp, sstride = (int)s->width * bpp;
-    int w = VI.width < (int)s->width ? VI.width : (int)s->width;
-    int h = VI.height < (int)s->height ? VI.height : (int)s->height;
+    const m12_seq *s = m12_sequence(M.dec);
 
-    for (y = 0; y < h; y++)
-        memcpy(VF.buf + (size_t)y * VF.stride, src + (size_t)y * sstride,
-               (size_t)w * bpp);
+    if (VI.width == s->width && VI.height == s->height)
+        m12_to_rgb(M.dec, f, VF.buf, VF.stride,
+                   VF.format == PIX_BGRA32 ? M12_BGRA32 :
+                   VF.format == PIX_RGB565 ? M12_RGB565 : M12_RGB555);
 }
 
 static int mp_video(double *pts)
 {
     for (;;) {
-        int state = mpeg2_parse(M.dec);
+        const m12_frame *f;
+        int64_t t;
         pkt_t p;
 
-        switch (state) {
-        case STATE_BUFFER:
-            if (ps_next_of(F.vr, F.vid, &p) < 0) {
-                if (M.flushed)
-                    return -1;
-                M.flushed = 1;      /* gets the last picture out */
-                mpeg2_buffer(M.dec, (uint8_t *)seq_end, (uint8_t *)seq_end + 4);
-                break;
-            }
-            if (p.pts != PTS_NONE)
-                mpeg2_tag_picture(M.dec, (uint32_t)p.pts, (uint32_t)(p.pts >> 32));
-            mpeg2_buffer(M.dec, p.data, p.data + p.len);
+        switch (m12_next(M.dec)) {
+        case M12_MORE:
+            if (ps_next_of(F.vr, F.vid, &p) < 0)
+                m12_flush(M.dec);   /* gets the last picture out */
+            else
+                m12_feed(M.dec, p.data, p.len, p.pts);
             break;
-        case STATE_SEQUENCE:
+        case M12_SEQUENCE:
             M.have_seq = 1;
             new_sequence();
             break;
-        case STATE_PICTURE:
+        case M12_PICTURE:
             /* Behind: a B picture (nothing refers to it) that will not be
              * shown is not decoded; it is shown at the expected time */
-            mpeg2_skip(M.dec, VF.skip_before > NO_SKIP && M.next_pts != PTS_NONE &&
-                       pts_to_t(M.next_pts) < VF.skip_before &&
-                       (M.info->current_picture->flags & PIC_MASK_CODING_TYPE) ==
-                           PIC_FLAG_CODING_TYPE_B);
+            if (VF.skip_before > NO_SKIP && M.next_pts != PTS_NONE &&
+                pts_to_t(M.next_pts) < VF.skip_before && m12_type(M.dec) == M12_B)
+                m12_skip(M.dec);
             break;
-        case STATE_SLICE:
-        case STATE_END:
-        case STATE_INVALID_END:
-            if (M.info->display_fbuf && M.info->display_picture) {
-                const mpeg2_picture_t *pic = M.info->display_picture;
-                const mpeg2_picture_t *pic2 = M.info->display_picture_2nd;
-                unsigned int fields = pic->nb_fields + (pic2 ? pic2->nb_fields : 0);
-                int64_t t;
-
-                /* field pictures: either field may carry the time stamp */
-                if (!(pic->flags & PIC_FLAG_TAGS) && pic2 && (pic2->flags & PIC_FLAG_TAGS))
-                    pic = pic2;
-                if ((pic->flags & PIC_FLAG_TAGS) && !(F.vr->es && M.next_pts != PTS_NONE)) {
-                    t = ((int64_t)pic->tag2 << 32) | pic->tag;
-                    /* a bare stream: the time is the GOP's (its first picture
-                     * shown); this picture is temporal_reference after it */
-                    if (F.vr->es && ES.mode == ES_TC)
-                        t += (int64_t)pic->temporal_reference * M.frame_dur;
-                } else {
-                    t = M.next_pts;     /* a bare stream: counted from its GOP */
-                }
-                if (t != PTS_NONE)
-                    M.next_pts = t + M.frame_dur * (int64_t)(fields ? fields : 2) / 2;
-
-                if (M.need_key) {   /* after a jump: B pictures before the
-                                       first I lack their references */
-                    if ((M.info->display_picture->flags & PIC_MASK_CODING_TYPE) !=
-                        PIC_FLAG_CODING_TYPE_I)
-                        break;
-                    M.need_key = 0;
-                }
-                if (t == PTS_NONE)
-                    break;          /* no time yet: wait for a stamped one */
-                *pts = pts_to_t(t);
-                if ((M.info->display_picture->flags & PIC_FLAG_SKIP) || *pts < VF.skip_before)
-                    return 0;       /* not decoded, or not to be shown */
-                if (VF.buf && M.rgb) {
-                    copy_picture(M.info->display_fbuf->buf[0]);
-                    /* two fields: coded as field pictures, or a frame of
-                     * interlaced video (MPEG-2 only) */
-                    VF.interlaced = F.mpeg2 && (pic2 != NULL ||
-                        !(M.info->display_picture->flags & PIC_FLAG_PROGRESSIVE_FRAME));
-                    return 1;
-                }
-                return 0;
+        case M12_FRAME:
+            f = m12_frame_get(M.dec);
+            if (f->pts != PTS_NONE && !(F.vr->es && M.next_pts != PTS_NONE)) {
+                t = f->pts;
+                /* a bare stream: the time is the GOP's (its first picture
+                 * shown); this picture is temporal_reference after it */
+                if (F.vr->es && ES.mode == ES_TC)
+                    t += (int64_t)f->temporal_reference * M.frame_dur;
+            } else {
+                t = M.next_pts;     /* a bare stream: counted from its GOP */
             }
-            break;
-        default:
+            if (t != PTS_NONE)
+                M.next_pts = t + M.frame_dur * f->fields / 2;
+
+            if (M.need_key) {       /* after a jump: B pictures before the
+                                       first I lack their references */
+                if (f->type != M12_I)
+                    break;
+                M.need_key = 0;
+            }
+            if (t == PTS_NONE)
+                break;              /* no time yet: wait for a stamped one */
+            *pts = pts_to_t(t);
+            if (f->skipped || *pts < VF.skip_before || !VF.buf)
+                return 0;           /* not decoded, or not to be shown */
+            copy_picture(f);
+            VF.interlaced = f->interlaced;
+            return 1;
+        case M12_ERROR:
+            msg("out of memory\n");
+            return -1;
+        case M12_END:
+            return -1;
+        }
+    }
+}
+
+/* Read packets up to the first sequence header, no further than limit.
+ * h264 (may be NULL): set if one of them holds an H.264 parameter set. */
+static int h264_sps_in(const uint8_t *d, int n);
+static void find_sequence(long long limit, int *h264)
+{
+    while (!M.have_seq) {
+        pkt_t p;
+        int r = m12_next(M.dec);
+        if (r == M12_MORE) {
+            if (ps_next_of(F.vr, F.vid, &p) < 0 || p.pos > limit)
+                break;
+            if (h264 && !*h264)
+                *h264 = h264_sps_in(p.data, p.len);
+            m12_feed(M.dec, p.data, p.len, p.pts);
+        } else if (r == M12_SEQUENCE) {
+            M.have_seq = 1;
+            new_sequence();
+        } else if (r == M12_ERROR) {
             break;
         }
     }
@@ -700,26 +687,14 @@ static double mp_seek(double t, double from)
                 break;
         }
     }
-    if (F.vr->es && !M.have_seq && pos > 0) {
-        /* a bare stream may have its only sequence header at the start */
-        pkt_t p;
+    if (!M.have_seq && pos > 0) {
+        /* the file may have its only sequence header at the start */
         rd_seek(F.vr, 0);
-        while (!M.have_seq) {
-            int state = mpeg2_parse(M.dec);
-            if (state == STATE_BUFFER) {
-                if (ps_next_of(F.vr, F.vid, &p) < 0)
-                    break;
-                mpeg2_buffer(M.dec, p.data, p.data + p.len);
-            } else if (state == STATE_SEQUENCE) {
-                M.have_seq = 1;
-                new_sequence();
-            }
-        }
+        find_sequence(F.vr->size, NULL);
     }
     rd_seek(F.vr, pos);
-    mpeg2_reset(M.dec, !M.have_seq);    /* keep the sequence if known */
+    m12_reset(M.dec, M.have_seq);       /* keep the sequence if known */
     M.need_key = 1;
-    M.flushed = 0;
     M.next_pts = PTS_NONE;
     if (t > VI.duration)
         t = VI.duration;
@@ -732,7 +707,7 @@ static double mp_seek(double t, double from)
 
 static struct {
     mp3dec_t     mp3;
-    a52_state_t *a52;
+    ac3s_dec    *ac3;
     uint8_t     *in;                /* compressed */
     int          in_len;
     int16_t      pcm[2 * 4096];     /* decoded, stereo */
@@ -775,14 +750,6 @@ static void in_drop(int n)
     memmove(S.in, S.in + n, (size_t)S.in_len);
 }
 
-static int16_t clamp16(float v)
-{
-    v *= 32767.0f;
-    if (v > 32767.0f) return 32767;
-    if (v < -32768.0f) return -32768;
-    return (int16_t)v;
-}
-
 /* Decode the next piece of sound into S.pcm. Frames, 0 at the end. */
 static int sound_decode(void)
 {
@@ -812,14 +779,13 @@ static int sound_decode(void)
             }
             return S.pcm_len = n;
         } else if (IS_AC3(F.aid)) {
-            int flags, rate, br, size, i, j;
-            sample_t level = 1, *s;
+            int size, n;
             /* find a sync frame and have all of it */
-            while (S.in_len < 7 && sound_more())
+            while (S.in_len < AC3S_HEADER && sound_more())
                 ;
-            if (S.in_len < 7)
+            if (S.in_len < AC3S_HEADER)
                 return 0;
-            size = a52_syncinfo(S.in, &flags, &rate, &br);
+            size = ac3s_sync(S.in, NULL, NULL);
             if (!size) {
                 in_drop(1);
                 continue;
@@ -828,24 +794,11 @@ static int sound_decode(void)
                 ;
             if (S.in_len < size)
                 return 0;
-            flags = A52_STEREO | A52_ADJUST_LEVEL;
-            if (a52_frame(S.a52, S.in, &flags, &level, 0) != 0) {
-                in_drop(size);
-                continue;
-            }
-            for (i = 0; i < 6; i++) {
-                if (a52_block(S.a52) != 0)
-                    break;
-                s = a52_samples(S.a52);
-                for (j = 0; j < 256; j++) {
-                    S.pcm[2 * (i * 256 + j)] = clamp16(s[j]);
-                    S.pcm[2 * (i * 256 + j) + 1] = clamp16(s[256 + j]);
-                }
-            }
+            n = ac3s_decode(S.ac3, S.in, size, S.pcm);
             in_drop(size);
-            if (i == 0)
+            if (n == 0)
                 continue;
-            return S.pcm_len = i * 256;
+            return S.pcm_len = n;
         } else {                    /* LPCM, 16 bit big endian */
             int ch = F.lpcm_ch, fb = 2 * ch, n, k;
             while (S.in_len < fb && sound_more())
@@ -881,6 +834,8 @@ static void mp_audio_seek(double t)
     S.skip = 0;
     S.eof = 0;
     mp3dec_init(&S.mp3);
+    if (S.ac3)
+        ac3s_reset(S.ac3);
 }
 
 static int mp_audio_read(int16_t *out, int max)
@@ -924,11 +879,9 @@ static rd_t *rd_new(void)
 
 static void mp_close(void)
 {
-    if (M.dec)
-        mpeg2_close(M.dec);
+    m12_destroy(M.dec);
     memset(&M, 0, sizeof(M));
-    if (S.a52)
-        a52_free(S.a52);
+    ac3s_destroy(S.ac3);
     free(S.in);
     memset(&S, 0, sizeof(S));
     if (F.vr) {
@@ -1023,13 +976,11 @@ static int mp_open(const char *path)
         if (r < rank || (r == rank && p.id < best)) {
             if (r == 0)
                 arate = mpa_rate(p.data, p.len);
-            else if (r == 1 && p.len >= 7) {
-                int fl, br;
+            else if (r == 1 && p.len >= AC3S_HEADER) {
                 int k;
                 arate = 0;
-                for (k = 0; k + 7 <= p.len && !arate; k++)
-                    if (a52_syncinfo(p.data + k, &fl, &arate, &br) == 0)
-                        arate = 0;
+                for (k = 0; k + AC3S_HEADER <= p.len && !arate; k++)
+                    ac3s_sync(p.data + k, &arate, NULL);
             } else if (r == 2) {
                 if ((p.lpcm >> 6) != 0)         /* 20 / 24 bit: not played */
                     continue;
@@ -1060,22 +1011,13 @@ static int mp_open(const char *path)
         F.base = 0;
 
     /* the picture: size, rate, aspect from the first sequence header */
-    M.dec = mpeg2_init();
-    M.info = mpeg2_info(M.dec);
-    rd_seek(F.vr, 0);
-    while (!M.have_seq) {
-        int state = mpeg2_parse(M.dec);
-        if (state == STATE_BUFFER) {
-            if (ps_next_of(F.vr, F.vid, &p) < 0 || p.pos > 8 * 1024 * 1024)
-                break;
-            if (!h264)
-                h264 = h264_sps_in(p.data, p.len);
-            mpeg2_buffer(M.dec, p.data, p.data + p.len);
-        } else if (state == STATE_SEQUENCE) {
-            M.have_seq = 1;
-            new_sequence();
-        }
+    M.dec = m12_create();
+    if (!M.dec) {
+        fprintf(stderr, "%s: out of memory\n", path);
+        return -1;
     }
+    rd_seek(F.vr, 0);
+    find_sequence(8 * 1024 * 1024, &h264);
     if (!M.have_seq && h264) {
         fprintf(stderr, "%s: H.264 video in an MPEG program stream, not supported\n"
                 "  (ffmpeg -i in.mpg -c:v libx264 -crf 20 -c:a aac out.mp4 makes a copy mp4play plays)\n", path);
@@ -1085,9 +1027,7 @@ static int mp_open(const char *path)
         fprintf(stderr, "%s: no MPEG video sequence header found\n", path);
         return -1;
     }
-    mpeg2_close(M.dec);             /* the jump to the start makes a new one */
-    M.dec = mpeg2_init();
-    M.info = mpeg2_info(M.dec);
+    m12_reset(M.dec, 0);            /* start again from nothing */
     M.have_seq = 0;
 
     /* length: the last video time stamp in the last few MB (a bare
@@ -1112,8 +1052,8 @@ static int mp_open(const char *path)
     if (F.aid) {
         S.in = xrealloc(NULL, IN_MAX);
         if (IS_AC3(F.aid)) {
-            S.a52 = a52_init(0);
-            if (!S.a52)
+            S.ac3 = ac3s_create();
+            if (!S.ac3)
                 F.aid = 0;
         }
         mp3dec_init(&S.mp3);

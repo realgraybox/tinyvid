@@ -545,6 +545,8 @@ static int mpeg4_decode_partition_a(MpegEncContext *s){
 
             mb_num++;
             ff_update_block_index(s);
+            if(get_bits_left(&s->gb) < -8192)   /* tinyvid: out of data, as in h263dec.c */
+                return -1;
             if(s->mb_x == s->resync_mb_x && s->mb_y == s->resync_mb_y+1)
                 s->first_slice_line=0;
 
@@ -707,6 +709,8 @@ static int mpeg4_decode_partition_b(MpegEncContext *s, int mb_count){
 
             mb_num++;
             ff_update_block_index(s);
+            if(get_bits_left(&s->gb) < -8192)   /* tinyvid: out of data, as in h263dec.c */
+                return -1;
             if(s->mb_x == s->resync_mb_x && s->mb_y == s->resync_mb_y+1)
                 s->first_slice_line=0;
 

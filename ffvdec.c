@@ -1,6 +1,7 @@
 /*
- * ffvdec.c: the video decoders aviplay takes from FFmpeg: H.264 (FFmpeg
- * 0.6.7), WMV 7/8/9, VC-1 and MS-MPEG4 v1-3 (FFmpeg 0.6.7, VC-1 0.7.17).
+ * ffvdec.c: the video decoders aviplay takes from FFmpeg: MPEG-4 ASP,
+ * H.264, WMV 7/8/9, VC-1 and MS-MPEG4 v1-3 (FFmpeg 0.6.7, WMV 9 and VC-1
+ * 0.7.17).
  *
  * Copyright (C) 2026 M. Glargaard, aka graybox
  *
@@ -37,6 +38,9 @@ struct ffv_dec {
 /* h264.c: the picture size with all of the cropping (weak: linked in
  * only with the H.264 decoder) */
 void tinyvid_h264_size(AVCodecContext *avctx, int *w, int *h) __attribute__((weak));
+
+/* h263dec.c: the picture held back (MPEG-4) */
+int tinyvid_h263_held(AVCodecContext *avctx, AVFrame *pict);
 
 ffv_dec *ffv_create(const void *codec, uint32_t fourcc, int width, int height,
                     const uint8_t *extra, int len, int delay)
@@ -92,6 +96,29 @@ void ffv_destroy(ffv_dec *d)
     free(d);
 }
 
+/* The decoder's picture d->f into pic: 1, or 0 if it is not 4:2:0 */
+static int picture(ffv_dec *d, ffv_pic *pic)
+{
+    pic->tag = d->f->reordered_opaque;
+    pic->y = d->f->data[0];
+    pic->u = d->f->data[1];
+    pic->v = d->f->data[2];
+    pic->ystride = d->f->linesize[0];
+    pic->cstride = d->f->linesize[1];
+    pic->width = d->c->width;
+    pic->height = d->c->height;
+    if (d->c->codec_id == CODEC_ID_H264 && tinyvid_h264_size)
+        tinyvid_h264_size(d->c, &pic->width, &pic->height);
+    pic->interlaced = d->f->interlaced_frame;
+    /* (not marked: HD is taken as BT.709, but DivX and Xvid films, whose
+     * encoders used BT.601 for any size) */
+    pic->bt709 = d->c->colorspace == AVCOL_SPC_BT709 ||
+                 (d->c->colorspace != AVCOL_SPC_BT470BG &&
+                  d->c->colorspace != AVCOL_SPC_SMPTE170M && d->c->height >= 600 &&
+                  d->c->codec_id != CODEC_ID_MPEG4);
+    return d->c->pix_fmt == PIX_FMT_YUV420P || d->c->pix_fmt == PIX_FMT_YUVJ420P;
+}
+
 int ffv_decode(ffv_dec *d, const uint8_t *buf, int len, long long tag, ffv_pic *pic)
 {
     AVPacket pkt;
@@ -117,26 +144,28 @@ int ffv_decode(ffv_dec *d, const uint8_t *buf, int len, long long tag, ffv_pic *
                                      * sample starts, and keeps it with it) */
     if (avcodec_decode_video2(d->c, d->f, &got, &pkt) < 0 || !got || !d->f->data[0])
         return 0;
-    pic->tag = d->f->reordered_opaque;
-    pic->y = d->f->data[0];
-    pic->u = d->f->data[1];
-    pic->v = d->f->data[2];
-    pic->ystride = d->f->linesize[0];
-    pic->cstride = d->f->linesize[1];
-    pic->width = d->c->width;
-    pic->height = d->c->height;
-    if (d->c->codec_id == CODEC_ID_H264 && tinyvid_h264_size)
-        tinyvid_h264_size(d->c, &pic->width, &pic->height);
-    pic->interlaced = d->f->interlaced_frame;
-    pic->bt709 = d->c->colorspace == AVCOL_SPC_BT709 ||
-                 (d->c->colorspace != AVCOL_SPC_BT470BG &&
-                  d->c->colorspace != AVCOL_SPC_SMPTE170M && d->c->height >= 600);
-    return d->c->pix_fmt == PIX_FMT_YUV420P || d->c->pix_fmt == PIX_FMT_YUVJ420P;
+    return picture(d, pic);
+}
+
+int ffv_held(ffv_dec *d, ffv_pic *pic)
+{
+    return tinyvid_h263_held(d->c, d->f) && picture(d, pic);
 }
 
 int ffv_delay(const ffv_dec *d)
 {
     return d->c->has_b_frames;
+}
+
+void ffv_skip_b(ffv_dec *d, int on)
+{
+    d->c->skip_frame = on ? AVDISCARD_NONREF : AVDISCARD_DEFAULT;
+}
+
+void ffv_size(const ffv_dec *d, int *w, int *h)
+{
+    *w = d->c->width;
+    *h = d->c->height;
 }
 
 void ffv_par(const ffv_dec *d, int *num, int *den)

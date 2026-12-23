@@ -49,9 +49,8 @@
 |---|---|
 | `LICENSE` | tinyvid's own code: zlib |
 | `NOTICE` | every part in the programs, its license, where the source is; the TinyALSA BSD notice, which binaries must carry |
-| `licenses/GPL-2.txt` | Xvid, libmpeg2 and liba52, and so the programs, are GPL-2.0-or-later |
-| `licenses/LGPL-2.1.txt` | static builds: the C library linked in |
+| `licenses/LGPL-2.1.txt` | FFmpeg's decoders and the ports of them (wmadec.c, wmapro.c, mdct.c, aacdec.c); static builds: the C library linked in |
 | `licenses/X11-libs.txt` | static builds: libX11 and friends, whose MIT notices must come with copies |
 
-The GPL source requirement is met by the tag and the source archive on
+The LGPL source requirement is met by the tag and the source archive on
 the same release page as the binaries.

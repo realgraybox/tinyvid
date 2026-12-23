@@ -436,7 +436,9 @@ enum SampleFormat {
  * Note: If the first 23 bits of the additional bytes are not 0, then damaged
  * MPEG bitstreams could cause overread and segfault.
  */
-#define FF_INPUT_BUFFER_PADDING_SIZE 8
+/* tinyvid: 4096, not 8: room for what the H.263 family (MPEG-4, WMV 7/8) reads
+ * past the end of a damaged frame before it notices (h263dec.c) */
+#define FF_INPUT_BUFFER_PADDING_SIZE 4096
 
 /**
  * minimum encoding buffer size

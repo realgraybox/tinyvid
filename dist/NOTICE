@@ -1,9 +1,10 @@
 tinyvid - notices for the binaries
 
 The programs aviplay, mpegplay, mp4play, wmvplay and tinyvid are built from the tinyvid
-source and the code listed below. Because Xvid, libmpeg2 and liba52 are
-under the GNU General Public License, the programs as a whole are
-distributed under the GNU GPL, version 2 or later (licenses/GPL-2.txt).
+source and the code listed below. aviplay, mp4play, wmvplay and tinyvid as a
+whole are distributed under the GNU LGPL, version 2.1 or later
+(licenses/LGPL-2.1.txt), because of the FFmpeg decoders in them. mpegplay
+has no such code; a static build of it contains the C library (below).
 
 Source code
 -----------
@@ -22,33 +23,22 @@ tinyvid's own code (aviplay.c, quicktime.c, asf.c, mpegplay.c, tinyvid.c,
 tinyvid.sh, video/)
     Copyright (C) 2026 M. Glargaard, aka graybox. zlib license (LICENSE).
 
+ac3stereo.c (AC3 sound decoder; all players, but aviplay, mp4play and
+wmvplay only unless built with AC3=0)
+    Copyright (C) 2026 M. Glargaard, aka graybox. zlib license (LICENSE).
+    Written independently from the standard, ATSC A/52:2018; see
+    PROVENANCE-ac3.md in the source.
+
+mpeg12dec.c (MPEG-1/2 video decoder; mpegplay and tinyvid)
+    Copyright (C) 2026 M. Glargaard, aka graybox. zlib license (LICENSE).
+    Written independently from the standard, ITU-T H.262; see
+    PROVENANCE-mpeg12.md in the source.
+
 audio (sound output; realgraybox/audio)
     Copyright (C) 2026 M. Glargaard, aka graybox. zlib license.
     Its TinyALSA part (pcm.c, pcm.h, asoundlib.h) is
     Copyright 2011, The Android Open Source Project, under the BSD license
     below.
-
-Xvid 1.3.7 (MPEG-4 ASP video decoder; aviplay, mp4play, wmvplay)
-    Copyright (C) 2001-2014 Peter Ross and the Xvid team (see AUTHORS in
-    its source). GNU GPL v2 or later.
-    Changed by tinyvid (2026, marked "tinyvid" in decoder.h, xvid.h,
-    bitstream/bitstream.c, decoder.c, motion/gmc.c and motion/gmc.h): GMC
-    streams of DivX 5.0 build 413 are read as that encoder wrote them;
-    quarter-pel field prediction in P-VOPs, which Xvid left out; a stream
-    with B-VOPs stays so when repeated VOL headers say low_delay;
-    XVID_DEC_DROP (declared, never done) leaves B-VOPs undecoded.
-    Built without its colour conversions other than to BGRA, RGB565, RGB555
-    and YV12, and without its postprocessing: xvid.c, image/image.c and
-    decoder.c are compiled with those names mapped to stubs in tinyvid's
-    xvid_trim.c (make XVID_TRIM=0: all of it); its files are not changed
-    for this.
-
-msmpeg4.c (DivX 3 / MS-MPEG4 v3 video decoder; aviplay, and wmvplay built
-with VC1=0, unless built with DIVX3=0)
-    A port of FFmpeg 0.5's MS-MPEG4 decoder and its code tables:
-    Copyright (c) 2000-2001 Fabrice Bellard, (c) 2002-2004 Michael
-    Niedermayer; the port (C) 2026 M. Glargaard. GNU Lesser General Public
-    License 2.1 or later (licenses/LGPL-2.1.txt).
 
 wmadec.c (WMA v1/v2 sound decoder; aviplay and wmvplay, unless built
 with WMA=0), and mdct.c (its MDCT, shared with wmapro.c)
@@ -72,25 +62,30 @@ aacdec.c (AAC-LC sound decoder; mp4play and tinyvid, unless built with AAC=0)
     (C) 2026 M. Glargaard. GNU Lesser General Public License 2.1 or later
     (licenses/LGPL-2.1.txt).
 
-FFmpeg 0.6.7 (H.264, WMV 7/8 and MS-MPEG4 v1-3 video decoders:
-libavcodec and libavutil, the files they need; H.264 in mp4play and tinyvid
-unless built with H264=0, and in aviplay built with AVI_H264=1; WMV and
-MS-MPEG4 in wmvplay and tinyvid unless built with VC1=0, and in aviplay
-built with AVI_VC1=1)
+FFmpeg 0.6.7 (MPEG-4 ASP, H.264, WMV 7/8 and MS-MPEG4 v1-3 video decoders:
+libavcodec and libavutil, the files they need; MPEG-4 ASP in aviplay,
+mp4play, wmvplay and tinyvid; MS-MPEG4 v3 (DivX 3) in aviplay, wmvplay and
+tinyvid unless built with DIVX3=0; H.264 in mp4play and tinyvid unless built
+with H264=0, and in aviplay built with AVI_H264=1; WMV and MS-MPEG4 v1/v2 in
+wmvplay and tinyvid unless built with VC1=0, and in aviplay built with
+AVI_VC1=1)
     Copyright (c) 2000-2010 the FFmpeg developers (see CREDITS in
     third_party/ffmpeg). GNU Lesser General Public License 2.1
     or later (licenses/LGPL-2.1.txt).
     Changed by tinyvid (2026, marked "tinyvid" in libavcodec/dsputil.c,
-    dsputil.h, error_resilience.c, mpegvideo.c, h263dec.c, options.c, h264.c
-    and h264_direct.c, and config.h): built with TINYVID_H264 (and
-    TINYVID_VC1 for the WMV decoders, TINYVID_NO_H264 without H.264),
+    dsputil.h, error_resilience.c, mpegvideo.c, mpeg4videodec.c, h263dec.c,
+    msmpeg4.c, bitstream.c, simple_idct.c, avcodec.h, options.c, h264.c and
+    h264_direct.c, and config.h): built with TINYVID_H264 (and TINYVID_VC1
+    for the WMV decoders; TINYVID_NO_H264, TINYVID_NO_WMV without those),
     dsputil_init sets only the functions those decoders use (with the
     H.263 loop filter for WMV2, which FFmpeg sets only with its H.263
     codec), error concealment and the codec options are theirs only, and
-    the debug drawing, lowres decoding and MPEG-4's quarter-pel workaround
-    (its decoder is not built) are left out, so the rest is not linked in; casts
-    where newer compilers refuse a pointer type; tinyvid_h264_size() gives
-    H.264's picture size with all of the cropping.
+    the debug drawing, lowres decoding and reading streams cut anywhere are
+    left out, so the rest is not linked in; casts where newer compilers
+    refuse a pointer type; tinyvid_h264_size() gives H.264's picture size
+    with all of the cropping. Made safe for damaged files, some of it as
+    later FFmpeg did: a table one entry too short, pixels clamped by
+    arithmetic, a coefficient count, and an end to reading past a frame.
 
 FFmpeg 0.7.17 (VC-1 / WMV 9 video decoder: libavcodec/vc1dec.c, vc1.c,
 vc1.h, vc1dsp.c, vc1dsp.h, vc1data.c, vc1data.h, vc1acdata.h; with the
@@ -104,17 +99,6 @@ WMV decoders above)
 
 ffvdec.c, which uses FFmpeg's decoders, (C) 2026 M. Glargaard, the same
 license.
-
-libmpeg2 0.5.1 (MPEG-1/2 video decoder; mpegplay)
-    Copyright (C) 2000-2003 Michel Lespinasse, (C) 1999-2000 Aaron Holtzman
-    and others.
-    GNU GPL v2 or later.
-
-liba52 0.8.0 (AC3 decoder; mpegplay, and aviplay and mp4play unless built
-with AC3=0)
-    Copyright (C) 2000-2003 Michel Lespinasse, (C) 1999-2000 Aaron Holtzman
-    and others.
-    GNU GPL v2 or later.
 
 minimp3 (MPEG audio decoder)
     By lieff. CC0 1.0: dedicated to the public domain.

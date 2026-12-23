@@ -8,6 +8,11 @@
 tests/xkey
 tests/aacdump
 tests/h264dump
+tests/ac3sdump
+tests/ac3sfuzz
+tests/m12dump
+tests/m12fuzz
+tests/idcttest
 /mp4play
 /mp4play-sim
 /wmvplay

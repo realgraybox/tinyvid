@@ -6,8 +6,12 @@ time (its frame on the frame rate's grid, where the players put ASF's
 millisecond times), and each of ffmpeg's pictures in the
 part played must be shown. LUMA: the pictures' luma planes in display order as
 another decoder gave them (FFmpeg 0.6/0.7, which decode some streams a
-little differently from today's), to check the times alone."""
-import subprocess, sys, zlib
+little differently from today's), to check the times alone.
+FFV_IDCT=simple: ffmpeg decodes with that inverse DCT, in C, as tinyvid's
+FFmpeg does (ffmpeg takes Xvid's for Xvid files). FFV_SHIFT=1: the player
+shows each picture a frame earlier than ffmpeg does (AVI files with
+B-frames), and one more at the end, which ffmpeg leaves out."""
+import os, subprocess, sys, zlib
 tr, f = sys.argv[1], sys.argv[2]
 info = subprocess.check_output(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
                                 'stream=width,height,r_frame_rate', '-of', 'csv=p=0', f]).decode().strip().split(',')
@@ -21,12 +25,14 @@ if len(sys.argv) > 3:
     d = open(sys.argv[3], 'rb').read()
     fs = w * h
 else:
-    d = subprocess.check_output(['ffmpeg', '-v', 'error', '-i', f, '-fps_mode', 'passthrough',
+    idct = os.environ.get('FFV_IDCT')
+    opts = ['-cpuflags', '0', '-flags', '+bitexact', '-idct', idct] if idct else []
+    d = subprocess.check_output(['ffmpeg', '-v', 'error'] + opts + ['-i', f, '-fps_mode', 'passthrough',
                                  '-f', 'rawvideo', '-pix_fmt', 'yuv420p', '-'])
     fs = w * h * 3 // 2
 n = min(len(d) // fs, len(pts))
 ref = [(pts[k], zlib.crc32(d[k * fs:k * fs + w * h]) & 0xffffffff) for k in range(n)]
-t0 = 0                              # (ASF: both count from the file's start)
+t0 = int(os.environ.get('FFV_SHIFT', '0')) / fps    # (ASF: both count from the file's start)
 shown = []
 for line in open(tr):
     if line.startswith('TRACE h264 frame') and ' pts ' in line:

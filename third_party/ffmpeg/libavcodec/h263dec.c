@@ -214,7 +214,12 @@ static int decode_slice(MpegEncContext *s){
             s->mv_type = MV_TYPE_16X16;
 //            s->mb_skipped = 0;
 //printf("%d %d %06X\n", ret, get_bits_count(&s->gb), show_bits(&s->gb, 24));
-            ret= s->decode_mb(s, s->block);
+            /* tinyvid: stop when a damaged frame has run out of data (the
+             * padding after it takes this much and a macroblock more) */
+            if(get_bits_left(&s->gb) < -8192)
+                ret= -1;
+            else
+                ret= s->decode_mb(s, s->block);
 
             if (s->pict_type!=FF_B_TYPE)
                 ff_h263_update_motion_val(s);
@@ -328,6 +333,18 @@ static int decode_slice(MpegEncContext *s){
     return -1;
 }
 
+/* tinyvid: the reference picture that is decoded but not given out yet (with
+ * B-frames it comes a frame late); 0: none. It still comes in its turn. */
+int tinyvid_h263_held(AVCodecContext *avctx, AVFrame *pict)
+{
+    MpegEncContext *s = avctx->priv_data;
+
+    if(s->low_delay || !s->next_picture_ptr || !s->next_picture_ptr->data[0])
+        return 0;
+    *pict= *(AVFrame*)s->next_picture_ptr;
+    return 1;
+}
+
 int ff_h263_decode_frame(AVCodecContext *avctx,
                              void *data, int *data_size,
                              AVPacket *avpkt)
@@ -357,6 +374,7 @@ uint64_t time= rdtsc();
         return 0;
     }
 
+#ifndef TINYVID_H264    /* tinyvid: a frame a call; without the parsers this needs */
     if(s->flags&CODEC_FLAG_TRUNCATED){
         int next;
 
@@ -372,6 +390,7 @@ uint64_t time= rdtsc();
         if( ff_combine_frame(&s->parse_context, next, (const uint8_t **)&buf, &buf_size) < 0 )
             return buf_size;
     }
+#endif
 
 
 retry:
@@ -523,8 +542,6 @@ retry:
 #endif
     }
 
-#ifndef TINYVID_H264    /* tinyvid: MPEG-4's (quarter_sample); its decoder is not
-                         * built here, and this kept 15 KB of MPEG-4 qpel code */
     if(s->workaround_bugs& FF_BUG_STD_QPEL){
         SET_QPEL_FUNC(qpel_pixels_tab[0][ 5], qpel16_mc11_old_c)
         SET_QPEL_FUNC(qpel_pixels_tab[0][ 7], qpel16_mc31_old_c)
@@ -540,7 +557,6 @@ retry:
         SET_QPEL_FUNC(qpel_pixels_tab[1][13], qpel8_mc13_old_c)
         SET_QPEL_FUNC(qpel_pixels_tab[1][15], qpel8_mc33_old_c)
     }
-#endif
 
     if(avctx->debug & FF_DEBUG_BUGS)
         av_log(s->avctx, AV_LOG_DEBUG, "bugs: %X lavc_build:%d xvid_build:%d divx_version:%d divx_build:%d %s\n",

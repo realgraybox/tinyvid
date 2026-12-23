@@ -26,14 +26,13 @@
  * only), mp4play built with NO_AVI (MP4 and QuickTime files only, through
  * quicktime.c); tinyvid has both. The codecs are build options:
  *
- *   video: MPEG-4 ASP (Xvid, DivX 4/5, FMP4) through xvidcore,
- *          DivX 3 (MS-MPEG4 v3) through msmpeg4.c when built with WITH_DIVX3,
- *          H.264 through ffvdec.c (FFmpeg) when built with WITH_H264,
- *          WMV 7/8/9, VC-1 and MS-MPEG4 v1-3 through ffvdec.c (FFmpeg)
- *          when built with WITH_VC1 (then DivX 3 too),
+ *   video: MPEG-4 ASP (Xvid, DivX 4/5, FMP4) through ffvdec.c (FFmpeg),
+ *          and through it too, when built with them:
+ *          DivX 3 (MS-MPEG4 v3): WITH_DIVX3; H.264: WITH_H264;
+ *          WMV 7/8/9, VC-1 and MS-MPEG4 v1-3: WITH_VC1,
  *          Motion-JPEG through stb_image when built with WITH_MJPEG
  *   audio: MPEG-1/2 Layer III (minimp3), Layer I/II with WITH_MP2,
- *          AC3 (liba52) unless built with NO_AC3, uncompressed PCM
+ *          AC3 (ac3stereo.c) unless built with NO_AC3, uncompressed PCM
  *          (8/16 bit), u-law and A-law, IMA and Microsoft ADPCM, WMA
  *          with WITH_WMA, AAC with WITH_AAC (MP4)
  *
@@ -54,19 +53,10 @@
 #include <string.h>
 #include <sys/types.h>
 
-#include <xvid.h>
 #ifndef NO_AC3
-#include "a52.h"
+#include "ac3stereo.h"
 #endif
 #include "player.h"
-
-/* the video decoders taken from FFmpeg (ffvdec.c) */
-#if defined(WITH_H264) || defined(WITH_VC1)
-#define WITH_FFV
-#endif
-#if defined(WITH_DIVX3) && !defined(WITH_VC1)
-#define WITH_OWN_DIVX3                  /* msmpeg4.c (FFmpeg's with WITH_VC1) */
-#endif
 
 #ifndef TINYVID_MULTI               /* in tinyvid, mpegplay.c has minimp3 */
 #ifndef WITH_MP2
@@ -1019,17 +1009,16 @@ static int avi_setup(const char *path)
  * ====================================================================== */
 
 static struct {
-    void    *xvid;
-    void    *divx3;                 /* ms_dec */
     void    *ffv;                   /* ffv_dec: FFmpeg's decoder */
     int      par_n, par_d;          /* FFmpeg: the pixel aspect shown */
+    long long held;                 /* MPEG-4: 1 + the sample whose picture was
+                                       shown before the decoder gave it out */
     double   pic_pts;               /* FFmpeg: the time of the picture decoded */
     int      late;                  /* this frame won't be shown: no picture */
     uint8_t *buf;                   /* compressed frame (+ padding) */
     int      next;                  /* next chunk to decode */
     int      discont;               /* first decode after a jump */
 } V;
-
 
 /* Display aspect from the AVI 'vprp' header, or 0. */
 static double avi_aspect(void)
@@ -1040,24 +1029,6 @@ static double avi_aspect(void)
             return a;
     }
     return 0;
-}
-
-/* The MPEG-4 stream's pixel aspect (VOL header): the display aspect. */
-static void video_set_par(int par, int pw, int ph)
-{
-    static const int tab[6][2] = {
-        { 1, 1 }, { 1, 1 }, { 12, 11 }, { 10, 11 }, { 16, 11 }, { 40, 33 }
-    };
-    if (par >= 1 && par <= 5) {
-        pw = tab[par][0];
-        ph = tab[par][1];
-    } else if (par != XVID_PAR_EXT || pw <= 0 || ph <= 0) {
-        pw = ph = 1;
-    }
-    if (pw != ph)
-        vid_set_aspect((double)VI.width * pw / ((double)VI.height * ph));
-    else
-        vid_set_aspect(avi_aspect());
 }
 
 #ifdef WITH_MJPEG
@@ -1209,112 +1180,38 @@ static int mjpeg_decode(const uint8_t *bs, int len)
 }
 #endif
 
-/* MPEG-4 data (with 64 zero bytes after it) to Xvid: 1 if a new picture */
-static int xvid_feed(uint8_t *bs, int len)
-{
-    int got = 0;
-
-    while (len > 1 && !got) {
-        xvid_dec_frame_t fr;
-        xvid_dec_stats_t st;
-        int used;
-
-        memset(&fr, 0, sizeof(fr));
-        memset(&st, 0, sizeof(st));
-        fr.version = XVID_VERSION;
-        st.version = XVID_VERSION;
-        /* An AVI holds one frame per chunk in decode order (VfW style):
-         * low-delay mode handles packed B-frames and placeholders. */
-        fr.general = XVID_LOWDELAY;
-        if (V.late)                 /* not shown: no B-frames, no picture */
-            fr.general |= XVID_DEC_DROP;
-        if (V.discont) {
-            fr.general |= XVID_DISCONTINUITY;
-            V.discont = 0;
-        }
-        fr.bitstream = bs;
-        fr.length = len;
-        if (VF.buf && !V.late) {
-            fr.output.plane[0] = VF.buf;
-            fr.output.stride[0] = VF.stride;
-            fr.output.csp = VF.format == PIX_BGRA32 ? XVID_CSP_BGRA
-                          : VF.format == PIX_RGB565 ? XVID_CSP_RGB565
-                          : XVID_CSP_RGB555;
-        } else {
-            fr.output.csp = XVID_CSP_NULL;
-        }
-
-        used = xvid_decore(V.xvid, XVID_DEC_DECODE, &fr, &st);
-        if (used < 0)
-            break;
-        if (st.type == XVID_TYPE_VOL) {
-            vid_set_size(st.data.vol.width, st.data.vol.height);
-            video_set_par(st.data.vol.par, st.data.vol.par_width,
-                          st.data.vol.par_height);
-        } else if (st.type > 0) {
-            got = VF.buf != NULL && !V.late;
-        }
-        if (used == 0)
-            break;
-        bs += used;
-        len -= used;
-    }
-    return got;
-}
-
-#ifdef WITH_OWN_DIVX3
-#include "msmpeg4.h"
-
-static int divx3_open(void)
-{
-    if (!(V.divx3 = ms_create(VI.width, VI.height))) {
-        msg("cannot create DivX 3 decoder\n");
-        return -1;
-    }
-    return 0;
-}
-
-static int divx3_decode(const uint8_t *bs, int len)
-{
-    if (!VF.buf)
-        return 0;
-    if (V.late) {                   /* decoded all the same: P-frames need it */
-        ms_decode(V.divx3, bs, len, NULL, 0, 0);
-        return 0;
-    }
-    return ms_decode(V.divx3, bs, len, VF.buf, VF.stride,
-                     VF.format == PIX_BGRA32 ? XVID_CSP_BGRA :
-                     VF.format == PIX_RGB565 ? XVID_CSP_RGB565 : XVID_CSP_RGB555) > 0;
-}
-#define divx3_close() ms_destroy(V.divx3)
-#else
-#define divx3_open() (-1)
-#define divx3_decode(bs, len) 0
-#define divx3_close() ((void)0)
-#endif
-
-#ifdef WITH_FFV
 #include "ffvdec.h"
 
 /* FFmpeg's decoders, named here so that only those of this player are
  * linked in (the structs are AVCodec: their insides are not used here) */
+extern struct AVCodec mpeg4_decoder;
+#if defined(WITH_DIVX3) || defined(WITH_VC1)
+#define WITH_MSMPEG4V3
+extern struct AVCodec msmpeg4v3_decoder;
+#endif
 #ifdef WITH_H264
 extern struct AVCodec h264_decoder;
 #endif
 #ifdef WITH_VC1
 extern struct AVCodec wmv1_decoder, wmv2_decoder, ff_wmv3_decoder, ff_vc1_decoder,
-                      msmpeg4v1_decoder, msmpeg4v2_decoder, msmpeg4v3_decoder;
+                      msmpeg4v1_decoder, msmpeg4v2_decoder;
 #endif
 
 /* Is the video codec decoded by FFmpeg (ffvdec.c)? */
 static int vc_ffv(void)
 {
+    if (avi.vcodec == VC_MPEG4)
+        return 1;
+#ifdef WITH_MSMPEG4V3
+    if (avi.vcodec == VC_DIVX3)
+        return 1;
+#endif
 #ifdef WITH_H264
     if (avi.vcodec == VC_H264)
         return 1;
 #endif
 #ifdef WITH_VC1
-    if (avi.vcodec == VC_WMV || avi.vcodec == VC_MSMPEG4 || avi.vcodec == VC_DIVX3)
+    if (avi.vcodec == VC_WMV || avi.vcodec == VC_MSMPEG4)
         return 1;
 #endif
     return 0;
@@ -1324,15 +1221,28 @@ static int vc_ffv(void)
  * none (the parameter sets are in the frames); the pictures come out the
  * file's reordering delay late, as its edit list says (or later, if the
  * stream says it needs more). WMV: its header from after the
- * BITMAPINFOHEADER; B-frames make the decoder a picture late. */
+ * BITMAPINFOHEADER; B-frames make the decoder a picture late. MPEG-4:
+ * MP4 gives the stream headers (VOL) apart, AVI has them in the frames;
+ * B-frames make it a picture late too (also "packed" ones, two frames in
+ * a chunk and then a placeholder: the decoder sorts them out). */
 static int ffv_open(void)
 {
     const void *codec = NULL;
-    const char *name = "H.264";
+    const char *name = "MPEG-4";
 
+    if (avi.vcodec == VC_MPEG4)
+        codec = &mpeg4_decoder;
+#ifdef WITH_MSMPEG4V3
+    if (avi.vcodec == VC_DIVX3) {
+        name = "DivX 3";
+        codec = &msmpeg4v3_decoder;
+    }
+#endif
 #ifdef WITH_H264
-    if (avi.vcodec == VC_H264)
+    if (avi.vcodec == VC_H264) {
+        name = "H.264";
         codec = &h264_decoder;
+    }
 #endif
 #ifdef WITH_VC1
     if (avi.vcodec == VC_WMV) {
@@ -1341,10 +1251,9 @@ static int ffv_open(void)
                 fourcc_in(avi.fourcc, "WMV2 ") ? (const void *)&wmv2_decoder :
                 fourcc_in(avi.fourcc, "WMV3 ") ? (const void *)&ff_wmv3_decoder :
                                                  (const void *)&ff_vc1_decoder;
-    } else if (avi.vcodec == VC_MSMPEG4 || avi.vcodec == VC_DIVX3) {
+    } else if (avi.vcodec == VC_MSMPEG4) {
         name = "MS-MPEG4";
-        codec = avi.vcodec == VC_DIVX3 ? (const void *)&msmpeg4v3_decoder :
-                fourcc_in(avi.fourcc, "MP42 DIV2 ") ? (const void *)&msmpeg4v2_decoder :
+        codec = fourcc_in(avi.fourcc, "MP42 DIV2 ") ? (const void *)&msmpeg4v2_decoder :
                                                       (const void *)&msmpeg4v1_decoder;
     }
 #endif
@@ -1354,6 +1263,22 @@ static int ffv_open(void)
         return -1;
     }
     return 0;
+}
+
+/* The stream's pixel aspect: the display aspect */
+static void ffv_aspect(int w, int h)
+{
+    int n, d;
+
+    ffv_par(V.ffv, &n, &d);
+    if (n == V.par_n && d == V.par_d)
+        return;
+    V.par_n = n;
+    V.par_d = d;
+    if (n != d)
+        vid_set_aspect((double)w * n / ((double)h * d));
+    else
+        vid_set_aspect(avi_aspect());
 }
 
 /* Chunk i (or past the last chunk: the delayed pictures). A picture
@@ -1366,7 +1291,7 @@ static int ffv_open(void)
 static int ffv_frame(int i, const uint8_t *bs, int len)
 {
     ffv_pic p;
-    int n, d;
+    int n;
     long f;
 
     if (V.discont) {
@@ -1375,9 +1300,19 @@ static int ffv_frame(int i, const uint8_t *bs, int len)
     }
     /* Every sample is decoded in full, also when behind: a picture
      * decoded now may be shown later (B-frames), and the player may show
-     * a picture it was late for */
-    if (!ffv_decode(V.ffv, i < avi.v.n ? bs : NULL, i < avi.v.n ? len : 0, i, &p))
-        return 0;
+     * a picture it was late for. But MPEG-4's B-frames: nothing refers to
+     * them and they come out at once, so late ones are not decoded. */
+    ffv_skip_b(V.ffv, V.late && avi.vcodec == VC_MPEG4);
+    if ((!len && i < avi.v.n) ||
+        !ffv_decode(V.ffv, i < avi.v.n ? bs : NULL, i < avi.v.n ? len : 0, i, &p)) {
+        /* MPEG-4: at a dropped frame (an empty chunk, or a frame that says
+         * "not coded") show the picture a decoder of B-frames holds back:
+         * the next frame may be long in coming */
+        if (avi.vcodec != VC_MPEG4 || i >= avi.v.n || len >= 20 ||
+            !ffv_held(V.ffv, &p) || p.tag + 1 == V.held)
+            return 0;
+        V.held = p.tag + 1;
+    }
     if ((n = ffv_delay(V.ffv)) > avi.v_delay)
         avi.v_delay = n;
     if (avi.v_ordered) {
@@ -1394,15 +1329,7 @@ static int ffv_frame(int i, const uint8_t *bs, int len)
         return 0;
     if (p.width != VI.width || p.height != VI.height)
         vid_set_size(p.width, p.height);
-    ffv_par(V.ffv, &n, &d);
-    if (n != V.par_n || d != V.par_d) {
-        V.par_n = n;
-        V.par_d = d;
-        if (n != d)
-            vid_set_aspect((double)p.width * n / ((double)p.height * d));
-        else
-            vid_set_aspect(avi_aspect());
-    }
+    ffv_aspect(p.width, p.height);
     VF.interlaced = p.interlaced;
     ffv_to_rgb(&p, VF.buf, VF.stride, VF.format);
 #ifdef TINYVID_TRACE
@@ -1416,9 +1343,6 @@ static int ffv_frame(int i, const uint8_t *bs, int len)
 #endif
     return 1;
 }
-#else
-#define vc_ffv() 0
-#endif
 
 /* Decode video chunk i into VF. Returns 1 if it holds a new picture.
  * Before the picture buffers exist, only the stream headers are read. */
@@ -1426,13 +1350,11 @@ static int video_decode(int i)
 {
     const chunk_t *c;
 
-#ifdef WITH_FFV
     if (vc_ffv() && i >= avi.v.n)
         return ffv_frame(i, NULL, 0);
-#endif
     c = &avi.v.c[i];
-    if (!c->size)
-        return 0;                   /* dropped frame: repeat the last one */
+    if (!c->size)                   /* dropped frame: repeat the last one */
+        return avi.vcodec == VC_MPEG4 ? ffv_frame(i, NULL, 0) : 0;
 #ifndef WITH_H264
     if (avi.vcodec == VC_H264) {    /* no decoder here: a black picture */
         if (!VF.buf || V.late)
@@ -1443,7 +1365,7 @@ static int video_decode(int i)
 #endif
     if (chunk_read(&avi.v, i, V.buf) < 0)
         return 0;
-    memset(V.buf + c->size, 0, 64); /* Xvid reads 32 bits at a time */
+    memset(V.buf + c->size, 0, 64);
 #ifdef TINYVID_TRACE
     if (avi.asf)                    /* tests: each frame as put together */
         fprintf(stderr, "TRACE chunk %d size %u crc %08x\n", i, c->size,
@@ -1454,64 +1376,51 @@ static int video_decode(int i)
     if (avi.vcodec == VC_MJPEG)
         return V.late ? 0 : mjpeg_decode(V.buf, (int)c->size);
 #endif
-#ifdef WITH_FFV
     if (vc_ffv())
         return ffv_frame(i, V.buf, (int)c->size);
-#endif
-    if (avi.vcodec == VC_DIVX3)
-        return divx3_decode(V.buf, (int)c->size);
-    return xvid_feed(V.buf, (int)c->size);
+    return 0;
+}
+
+/* MPEG-4: read the stream headers (VOL) when the file is opened, from the
+ * first frame if the file has them only there: the real picture size, the
+ * pixel aspect, and whether pictures come a frame late. (Playing starts
+ * with a jump, which makes the decoder forget the picture.) */
+static void mpeg4_headers(void)
+{
+    ffv_pic p;
+    int i, w, h;
+
+    for (i = 0; i < avi.v.n && i < 25 && !avi.v.c[i].size; i++)
+        ;                           /* (dropped frames at the start) */
+    if (i == avi.v.n || i == 25 || chunk_read(&avi.v, i, V.buf) < 0)
+        return;
+    ffv_decode(V.ffv, V.buf, (int)avi.v.c[i].size, i, &p);
+    ffv_size(V.ffv, &w, &h);
+    if (w > 0 && h > 0) {
+        if (w != VI.width || h != VI.height)
+            vid_set_size(w, h);
+        ffv_aspect(w, h);
+    }
+    if (ffv_delay(V.ffv) > avi.v_delay)
+        avi.v_delay = ffv_delay(V.ffv);
+    V.discont = 1;
 }
 
 static int video_open(void)
 {
-    static int xvid_ready;
-    xvid_dec_create_t dc;
-
     V.buf = xrealloc(NULL, (size_t)avi.v.max + 64);
-#ifdef WITH_FFV
-    if (vc_ffv())
-        return ffv_open();
-#endif
-    if (avi.vcodec != VC_MPEG4 && avi.vcodec != VC_DIVX3)
+    if (!vc_ffv())
         return 0;
-
-    if (!xvid_ready) {              /* DivX 3 uses Xvid's IDCT and so on */
-        xvid_gbl_init_t gi;
-        memset(&gi, 0, sizeof(gi));
-        gi.version = XVID_VERSION;
-        xvid_global(NULL, XVID_GBL_INIT, &gi, NULL);
-        xvid_ready = 1;
-    }
-    if (avi.vcodec == VC_DIVX3)
-        return divx3_open();
-    memset(&dc, 0, sizeof(dc));
-    dc.version = XVID_VERSION;
-    dc.width = VI.width;
-    dc.height = VI.height;
-    if (xvid_decore(NULL, XVID_DEC_CREATE, &dc, NULL) < 0) {
-        msg("cannot create Xvid decoder\n");
+    if (ffv_open() < 0)
         return -1;
-    }
-    V.xvid = dc.handle;
-    /* QuickTime keeps the stream headers (VOL) apart: give them first. */
-    if (avi.v_extra_len)
-        xvid_feed(avi.v_extra, avi.v_extra_len);
-    /* Read the stream headers (VOL) of the first frame: the real picture
-     * size and pixel aspect, and in case the file has them only there. */
-    video_decode(0);
+    if (avi.vcodec == VC_MPEG4)
+        mpeg4_headers();
     return 0;
 }
 
 static void video_close(void)
 {
-    if (V.xvid)
-        xvid_decore(V.xvid, XVID_DEC_DESTROY, NULL, NULL);
-    if (V.divx3)
-        divx3_close();
-#ifdef WITH_FFV
     ffv_destroy(V.ffv);
-#endif
     free(V.buf);
     memset(&V, 0, sizeof(V));
 }
@@ -1615,7 +1524,9 @@ static struct {
     int      in_off;                /* ADPCM: blocks before it in A.in are done */
     mp3dec_t mp3;
 #ifndef NO_AC3
-    a52_state_t *a52;
+    ac3s_dec *ac3;
+    int      ac3_lost;              /* AC3: no frame found since a jump: bytes
+                                       passed over, + 1 */
 #endif
     int16_t  law[256];              /* u-law / A-law to 16 bit */
     int      ima4_pred[2], ima4_idx[2], ima4_on;   /* IMA4 across packets */
@@ -1790,49 +1701,43 @@ static void msadpcm_block(const uint8_t *b, int16_t *o)
 }
 
 #ifndef NO_AC3
-static int16_t f2s16(sample_t v)
-{
-    v *= 32767.0f;
-    if (v > 32767.0f) return 32767;
-    if (v < -32768.0f) return -32768;
-    return (int16_t)v;
-}
-
 /* One AC3 frame from A.in into A.pcm (mixed down to stereo). Frames, or
  * 0 if A.in has none left. */
 static int ac3_decode(void)
 {
     for (;;) {
-        int flags, rate, br, size, i, j;
-        sample_t level = 1, *s;
+        int size, want = A.ac3_lost ? 2 * AC3S_MAX_FRAME : AC3S_MAX_FRAME;
 
-        while (A.in_len < 3840 && A.next < avi.a.n)   /* the largest frame */
+        while (A.in_len < want && A.next < avi.a.n)
             A.in_len += audio_read_chunk(A.in + A.in_len);
-        if (A.in_len < 7)
+        if (A.in_len < AC3S_HEADER)
             return 0;
-        size = a52_syncinfo(A.in, &flags, &rate, &br);
+        size = ac3s_sync(A.in, NULL, NULL);
+        /* after a jump: a sync word may be chance; another must follow */
+        if (A.ac3_lost && size && size + AC3S_HEADER <= A.in_len &&
+            !ac3s_sync(A.in + size, NULL, NULL))
+            size = 0;
         if (!size || size > A.in_len) {
             if (size > A.in_len && A.next >= avi.a.n)
                 return 0;                   /* a cut-off last frame */
             A.in_len--;                     /* look for the next sync word */
             memmove(A.in, A.in + 1, (size_t)A.in_len);
+            if (A.ac3_lost)
+                A.ac3_lost++;
             continue;
         }
-        flags = A52_STEREO | A52_ADJUST_LEVEL;
-        i = 0;
-        if (a52_frame(A.a52, A.in, &flags, &level, 0) == 0)
-            for (; i < 6 && a52_block(A.a52) == 0; i++) {
-                s = a52_samples(A.a52);
-                for (j = 0; j < 256; j++) {
-                    A.pcm[2 * (i * 256 + j)] = f2s16(s[j]);
-                    A.pcm[2 * (i * 256 + j) + 1] = f2s16(s[256 + j]);
-                }
-            }
-        if (i < 6)                          /* a broken frame: keep the time line */
-            memset(A.pcm + 2 * i * 256, 0, (size_t)(6 - i) * 256 * 2 * sizeof(int16_t));
+        if (A.ac3_lost) {                   /* the chunk began inside a frame */
+            A.skip -= (int64_t)(A.ac3_lost - 1) * AC3S_SAMPLES / size;
+            if (A.skip < 0)
+                A.skip = 0;
+            A.ac3_lost = 0;
+        }
+        /* a damaged frame is silence: the time line stays */
+        if (!ac3s_decode(A.ac3, A.in, size, A.pcm))
+            memset(A.pcm, 0, AC3S_SAMPLES * 2 * sizeof(int16_t));
         A.in_len -= size;
         memmove(A.in, A.in + size, (size_t)A.in_len);
-        return 1536;
+        return AC3S_SAMPLES;
     }
 }
 #endif
@@ -2032,6 +1937,17 @@ static void avi_audio_seek(double t)
         aac_reset(A.aac);
     }
 #endif
+#ifndef NO_AC3
+    A.ac3_lost = 0;
+    if (A.ac3) {
+        /* from two frames before: the first may be cut, the next one's
+         * sound overlaps with it */
+        while (lo > 0 && avi.a_start[lo] > s - 2 * AC3S_SAMPLES)
+            lo--;
+        ac3s_reset(A.ac3);
+        A.ac3_lost = lo > 0;
+    }
+#endif
     A.next = lo;
     A.skip = avi.a.n ? s - avi.a_start[lo] : 0;
 #ifdef WITH_WMA
@@ -2067,8 +1983,7 @@ static void avi_close_all(void)
 {
     video_close();
 #ifndef NO_AC3
-    if (A.a52)
-        a52_free(A.a52);
+    ac3s_destroy(A.ac3);
 #endif
 #ifdef WITH_WMA
     wma_destroy(A.wma);
@@ -2165,7 +2080,7 @@ static int avi_open_all(const char *path)
     if (avi.acodec != AC_NONE && avi.a.n) {
         int k;
 #ifndef NO_AC3
-        if (avi.acodec == AC_AC3 && !(A.a52 = a52_init(0))) {
+        if (avi.acodec == AC_AC3 && !(A.ac3 = ac3s_create())) {
             msg("cannot start the AC3 decoder, playing without sound\n");
             avi.acodec = AC_NONE;
             return 0;

@@ -35,7 +35,6 @@ function add(sec, size, file,   key) {
     if (sec !~ /^\.(text|rodata|data)/ || size == 0) return
     key = file
     if (key ~ /\(/) { sub(/\(.*/, "", key) }        # lib.a(member.o) -> lib.a
-    if (key ~ /build\/xvid\//) key = "xvidcore"
     sub(/.*\//, "", key)
     tot[key] += size; all += size
 }

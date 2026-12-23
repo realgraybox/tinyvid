@@ -4091,52 +4091,6 @@ static void ff_wmv2_idct_add_c(uint8_t *dest, int line_size, DCTELEM *block)
     ff_wmv2_idct_c(block);
     add_pixels_clamped_c(block, dest, line_size);
 }
-static void ff_jref_idct_put(uint8_t *dest, int line_size, DCTELEM *block)
-{
-    j_rev_dct (block);
-    put_pixels_clamped_c(block, dest, line_size);
-}
-static void ff_jref_idct_add(uint8_t *dest, int line_size, DCTELEM *block)
-{
-    j_rev_dct (block);
-    add_pixels_clamped_c(block, dest, line_size);
-}
-
-static void ff_jref_idct4_put(uint8_t *dest, int line_size, DCTELEM *block)
-{
-    j_rev_dct4 (block);
-    put_pixels_clamped4_c(block, dest, line_size);
-}
-static void ff_jref_idct4_add(uint8_t *dest, int line_size, DCTELEM *block)
-{
-    j_rev_dct4 (block);
-    add_pixels_clamped4_c(block, dest, line_size);
-}
-
-static void ff_jref_idct2_put(uint8_t *dest, int line_size, DCTELEM *block)
-{
-    j_rev_dct2 (block);
-    put_pixels_clamped2_c(block, dest, line_size);
-}
-static void ff_jref_idct2_add(uint8_t *dest, int line_size, DCTELEM *block)
-{
-    j_rev_dct2 (block);
-    add_pixels_clamped2_c(block, dest, line_size);
-}
-
-static void ff_jref_idct1_put(uint8_t *dest, int line_size, DCTELEM *block)
-{
-    uint8_t *cm = ff_cropTbl + MAX_NEG_CROP;
-
-    dest[0] = cm[(block[0] + 4)>>3];
-}
-static void ff_jref_idct1_add(uint8_t *dest, int line_size, DCTELEM *block)
-{
-    uint8_t *cm = ff_cropTbl + MAX_NEG_CROP;
-
-    dest[0] = cm[dest[0] + ((block[0] + 4)>>3)];
-}
-
 static void just_return(void *mem av_unused, int stride av_unused, int h av_unused) { return; }
 
 /* init static data */
@@ -4184,11 +4138,12 @@ av_cold void dsputil_init(DSPContext* c, AVCodecContext *avctx)
     ff_check_alignment();
 
 #ifdef TINYVID_H264
-    /* tinyvid: only the functions its decoders (H.264; with TINYVID_VC1
-     * WMV 7/8/9, VC-1 and MS-MPEG4 v1-3) and their error concealment use,
-     * as set below for C; the rest of this function is then dead code, and
-     * its functions (other codecs', the encoders') are not linked in.
-     * TINYVID_NO_H264: the WMV decoders alone. */
+    /* tinyvid: only the functions its decoders (MPEG-4 and MS-MPEG4 v3,
+     * H.264, WMV 7/8/9, VC-1 and MS-MPEG4 v1/v2) and their error
+     * concealment use, as set below for C; the rest of this function is
+     * then dead code, and its functions (other codecs', the encoders') are
+     * not linked in. TINYVID_NO_H264: without H.264's; TINYVID_NO_WMV:
+     * without those only WMV and VC-1 use. */
 #ifndef TINYVID_NO_H264
 #define tinyvid_qpel(PFX, IDX, NUM) \
     c->PFX ## _pixels_tab[IDX][ 0] = PFX ## NUM ## _mc00_c; \
@@ -4229,12 +4184,14 @@ av_cold void dsputil_init(DSPContext* c, AVCodecContext *avctx)
     c->add_pixels8 = add_pixels8_c;
     c->add_pixels4 = add_pixels4_c;
 #endif /* !TINYVID_NO_H264 */
-#ifdef TINYVID_VC1
+#ifndef TINYVID_NO_WMV
     if (avctx->idct_algo == FF_IDCT_WMV2) {     /* (WMV2 asks for its own) */
         c->idct_put= ff_wmv2_idct_put_c;
         c->idct_add= ff_wmv2_idct_add_c;
         c->idct    = ff_wmv2_idct_c;
-    } else {
+    } else
+#endif
+    {
         c->idct_put= ff_simple_idct_put;
         c->idct_add= ff_simple_idct_add;
         c->idct    = ff_simple_idct;
@@ -4261,6 +4218,34 @@ av_cold void dsputil_init(DSPContext* c, AVCodecContext *avctx)
     dspfunc(avg, 2, 4);
     dspfunc(avg, 3, 2);
 #undef dspfunc
+    /* MPEG-4: quarter-pel motion, global motion (GMC) */
+#define mpeg4_qpel(PFX, IDX, NUM) \
+    c->PFX ## _pixels_tab[IDX][ 0] = PFX ## NUM ## _mc00_c; \
+    c->PFX ## _pixels_tab[IDX][ 1] = PFX ## NUM ## _mc10_c; \
+    c->PFX ## _pixels_tab[IDX][ 2] = PFX ## NUM ## _mc20_c; \
+    c->PFX ## _pixels_tab[IDX][ 3] = PFX ## NUM ## _mc30_c; \
+    c->PFX ## _pixels_tab[IDX][ 4] = PFX ## NUM ## _mc01_c; \
+    c->PFX ## _pixels_tab[IDX][ 5] = PFX ## NUM ## _mc11_c; \
+    c->PFX ## _pixels_tab[IDX][ 6] = PFX ## NUM ## _mc21_c; \
+    c->PFX ## _pixels_tab[IDX][ 7] = PFX ## NUM ## _mc31_c; \
+    c->PFX ## _pixels_tab[IDX][ 8] = PFX ## NUM ## _mc02_c; \
+    c->PFX ## _pixels_tab[IDX][ 9] = PFX ## NUM ## _mc12_c; \
+    c->PFX ## _pixels_tab[IDX][10] = PFX ## NUM ## _mc22_c; \
+    c->PFX ## _pixels_tab[IDX][11] = PFX ## NUM ## _mc32_c; \
+    c->PFX ## _pixels_tab[IDX][12] = PFX ## NUM ## _mc03_c; \
+    c->PFX ## _pixels_tab[IDX][13] = PFX ## NUM ## _mc13_c; \
+    c->PFX ## _pixels_tab[IDX][14] = PFX ## NUM ## _mc23_c; \
+    c->PFX ## _pixels_tab[IDX][15] = PFX ## NUM ## _mc33_c
+    mpeg4_qpel(put_qpel, 0, 16);
+    mpeg4_qpel(put_qpel, 1, 8);
+    mpeg4_qpel(put_no_rnd_qpel, 0, 16);
+    mpeg4_qpel(put_no_rnd_qpel, 1, 8);
+    mpeg4_qpel(avg_qpel, 0, 16);
+    mpeg4_qpel(avg_qpel, 1, 8);
+#undef mpeg4_qpel
+    c->gmc1 = gmc1_c;
+    c->gmc = ff_gmc_c;
+#ifndef TINYVID_NO_WMV
     c->put_mspel_pixels_tab[0]= put_mspel8_mc00_c;
     c->put_mspel_pixels_tab[1]= put_mspel8_mc10_c;
     c->put_mspel_pixels_tab[2]= put_mspel8_mc20_c;
@@ -4275,7 +4260,7 @@ av_cold void dsputil_init(DSPContext* c, AVCodecContext *avctx)
     c->put_h264_chroma_pixels_tab[0]= put_h264_chroma_mc8_c;
     c->avg_h264_chroma_pixels_tab[0]= avg_h264_chroma_mc8_c;
     ff_intrax8dsp_init(c,avctx);   /* (VC-1's own: ff_vc1dsp_init, in its decoder) */
-#endif /* TINYVID_VC1 */
+#endif /* !TINYVID_NO_WMV */
     c->clear_blocks = clear_blocks_c;
     c->draw_edges = draw_edges_c;
     c->sad[0]= pix_abs16_c;
@@ -4302,33 +4287,9 @@ av_cold void dsputil_init(DSPContext* c, AVCodecContext *avctx)
     }
 #endif //CONFIG_ENCODERS
 
-    if(avctx->lowres==1){
-        if(avctx->idct_algo==FF_IDCT_INT || avctx->idct_algo==FF_IDCT_AUTO || !CONFIG_H264_DECODER){
-            c->idct_put= ff_jref_idct4_put;
-            c->idct_add= ff_jref_idct4_add;
-        }else{
-            c->idct_put= ff_h264_lowres_idct_put_c;
-            c->idct_add= ff_h264_lowres_idct_add_c;
-        }
-        c->idct    = j_rev_dct4;
-        c->idct_permutation_type= FF_NO_IDCT_PERM;
-    }else if(avctx->lowres==2){
-        c->idct_put= ff_jref_idct2_put;
-        c->idct_add= ff_jref_idct2_add;
-        c->idct    = j_rev_dct2;
-        c->idct_permutation_type= FF_NO_IDCT_PERM;
-    }else if(avctx->lowres==3){
-        c->idct_put= ff_jref_idct1_put;
-        c->idct_add= ff_jref_idct1_add;
-        c->idct    = j_rev_dct1;
-        c->idct_permutation_type= FF_NO_IDCT_PERM;
-    }else{
-        if(avctx->idct_algo==FF_IDCT_INT){
-            c->idct_put= ff_jref_idct_put;
-            c->idct_add= ff_jref_idct_add;
-            c->idct    = j_rev_dct;
-            c->idct_permutation_type= FF_LIBMPEG2_IDCT_PERM;
-        }else if((CONFIG_VP3_DECODER || CONFIG_VP5_DECODER || CONFIG_VP6_DECODER ) &&
+    /* tinyvid: no lowres, no FF_IDCT_INT (jrevdct.c, which has another license) */
+    {
+        if((CONFIG_VP3_DECODER || CONFIG_VP5_DECODER || CONFIG_VP6_DECODER ) &&
                 avctx->idct_algo==FF_IDCT_VP3){
             c->idct_put= ff_vp3_idct_put_c;
             c->idct_add= ff_vp3_idct_add_c;

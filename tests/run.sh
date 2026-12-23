@@ -170,6 +170,35 @@ for f in ac3 ac3_51 ima ima_mono msadpcm msadpcm_mono ulaw alaw wma2 wma1_mono; 
     python3 tests/snr.py tests/dump.raw tests/ref.raw ${ch%% *}
     python3 tests/analyse.py tests/trace.txt | grep -v 'seg 0'
 done
+echo "== AC3 decoder: against ffmpeg, and aviplay's jumps"
+# noise off in ours, not in ffmpeg's: hi hardly needs any (75 dB or more), hi51 does (about 29)
+gcc -O2 -std=c99 -pedantic -Wall -Wextra -I. -DAC3S_NO_DITHER -o tests/ac3sdump tests/ac3sdump.c ac3stereo.c -lm
+AN="anoisesrc=d=6:c=brown:a=0.4:r=48000:seed"
+[ -f $C/hi.ac3 ] || ffmpeg -v error -y -f lavfi -i "$AN=1" -f lavfi -i "$AN=2" \
+    -filter_complex "[0][1]amerge=2" -c:a ac3 -b:a 640k $C/hi.ac3
+[ -f $C/hi51.ac3 ] || ffmpeg -v error -y -f lavfi -i "$AN=1" -f lavfi -i "$AN=2" -filter_complex \
+    "[0][1]amerge=2,pan=5.1(side)|c0=c0|c1=c1|c2=0.5*c0+0.5*c1|c3=c0|c4=0.7*c1|c5=-0.6*c0" -c:a ac3 -b:a 640k $C/hi51.ac3
+for f in hi hi51; do
+    tests/ac3sdump $C/$f.ac3 tests/dump.raw
+    ffmpeg -v error -y -downmix stereo -i $C/$f.ac3 -f s16le tests/ref.raw
+    python3 tests/snr.py tests/dump.raw tests/ref.raw 2
+done
+# the test kit's real films, if there (tests/ac3skit.py): at most 3 steps off
+[ -z "$AC3KIT" ] || python3 tests/ac3skit.py tests/ac3sdump "$AC3KIT"
+gcc -g -O1 -std=c99 -I. -fsanitize=address,undefined -DAC3S_NO_CRC -o tests/ac3sfuzz tests/ac3sfuzz.c ac3stereo.c -lm
+tests/ac3sfuzz 1 5000 $C/hi.ac3 $C/hi51.ac3 2>&1 | tail -1
+# sound chunks that begin anywhere in a frame: jumps still land right
+[ -f $C/ac3_cut.avi ] || { ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 -f lavfi -i \
+    "anoisesrc=d=30:c=brown:a=0.4:r=48000:seed=5" -t 30 -c:v mpeg4 -vtag XVID -g 25 -c:a ac3 -b:a 192k -ac 2 \
+    tests/cut.avi && python3 tests/rechunk.py tests/cut.avi $C/ac3_cut.avi 1000; rm -f tests/cut.avi; }
+ffmpeg -v error -y -i $C/ac3_cut.avi -vn -c:a copy -f ac3 tests/cut.ac3
+tests/ac3sdump tests/cut.ac3 tests/ref.raw
+for t in 3 7.4 12.2 18.96 25; do
+    rm -f tests/dump.raw
+    SIM_DUMP=tests/dump.raw timeout 2 ./aviplay-sim -s $t $C/ac3_cut.avi 2>/dev/null || true
+    python3 tests/soundpos.py tests/dump.raw tests/ref.raw $t
+done
+rm -f tests/cut.ac3 tests/dump.raw tests/ref.raw
 echo "== ac3.avi: jumps"
 OPTS="-s 3" play 6 ac3.avi
 echo "== wma2.avi: jumps"
@@ -448,36 +477,50 @@ timeout 4 tests/bin/aviplay-mjpeg-sim $C/mjpeg_avi1.avi 2>tests/trace.txt || tru
 python3 tests/analyse.py tests/trace.txt         # pictures, not none
 rm -rf tests/dump.raw tests/ref.raw build-mjpeg
 
-echo "== DivX 3 (MS-MPEG4 v3): pictures as FFmpeg's (C code, its \"xvid\" IDCT)"
-cc -I./third_party/xvidcore/src -I. -o tests/msdump tests/msdump.c build/msmpeg4.o build/libxvidcore.a -lm
-div3() {  # div3 <name> <w> <h> <ffmpeg input and options>: encode, decode both ways, compare
-    n=$1 w=$2 h=$3; shift 3
-    [ -f $C/$n.avi ] || ffmpeg -v error -y "$@" -c:v msmpeg4 -vtag DIV3 $C/$n.avi
-    ffmpeg -v error -y -cpuflags 0 -idct xvid -i $C/$n.avi -f rawvideo -pix_fmt yuv420p tests/ref.yuv
-    python3 - $C/$n.avi tests/frames.bin <<'EOF2'
-import struct, sys
-d = open(sys.argv[1], 'rb').read(); o = open(sys.argv[2], 'wb'); i = d.find(b'movi') + 4
-while i + 8 <= len(d):
-    t, n = d[i:i + 4], struct.unpack('<I', d[i + 4:i + 8])[0]
-    if t == b'LIST': i += 12; continue
-    if t == b'idx1': break
-    if t in (b'00dc', b'00db'): o.write(struct.pack('<I', n) + d[i + 8:i + 8 + n])
-    i += 8 + n + (n & 1)
-EOF2
-    printf '%s %sx%s: ' $n $w $h; tests/msdump tests/frames.bin tests/out.yuv $w $h | tr '\n' ' '
-    python3 - tests/ref.yuv tests/out.yuv $w $h <<'EOF2'
-import sys
-a = open(sys.argv[1], 'rb').read(); b = open(sys.argv[2], 'rb').read()
-fs = int(sys.argv[3]) * int(sys.argv[4]) * 3 // 2
-bad = [k for k in range(len(a) // fs) if a[k * fs:(k + 1) * fs] != b[k * fs:(k + 1) * fs]]
-print('ffmpeg %d pictures, different: %d' % (len(a) // fs, len(bad)) + (' first %d' % bad[0] if bad else ''))
-EOF2
-}
-div3 div3_intra 320 240 -f lavfi -i testsrc2=size=320x240:rate=25 -t 2 -g 1 -q:v 4
-div3 div3_odd 200 150 -f lavfi -i testsrc=size=200x150:rate=25 -t 3 -q:v 8 -g 300
-div3 div3_pan 320 240 -f lavfi -i "testsrc2=size=800x600:rate=25,crop=320:240:x='abs(400*sin(t*1.3))':y='abs(300*sin(t*0.9))'" -t 4 -q:v 5 -g 250
-div3 div3_lowbr 640 480 -f lavfi -i "testsrc2=size=1280x960:rate=25,crop=640:480:x='300+280*sin(t*3)':y='200+200*cos(t*2)'" -t 4 -b:v 300k -g 300
-rm -f tests/msdump tests/ref.yuv tests/out.yuv tests/frames.bin
+echo "== MPEG-4 ASP and DivX 3: each picture as ffmpeg's (same IDCT), at its own time, from"
+echo "   the start and after a jump. FFV_SHIFT=1: AVI files keep B-frames in decoding order,"
+echo "   which ffmpeg shows a frame later than they were made"
+M4="-f lavfi -i testsrc2=size=352x288:rate=25 -f lavfi -i sine=frequency=1000:sample_rate=44100:beep_factor=4 -t 6"
+m4() { f=$1; shift; [ -f $C/$f ] || ffmpeg -v error -y $M4 "$@" -c:a libmp3lame $C/$f; }
+m4 m4_xvid.avi  -c:v libxvid -bf 0 -g 50 -vtag XVID
+m4 m4_gmc.avi   -c:v libxvid -bf 0 -g 50 -q:v 4 -flags +qpel -gmc 1 -vtag XVID
+m4 m4_b.avi     -c:v mpeg4 -bf 1 -b_strategy 0 -g 50 -q:v 4 -vtag XVID
+m4 m4_qpel.avi  -c:v mpeg4 -bf 2 -g 50 -q:v 4 -flags +qpel+mv4 -vtag DX50
+m4 m4_ilace.avi -c:v mpeg4 -bf 0 -g 50 -q:v 4 -flags +ildct+ilme -top 1 -vtag XVID
+m4 m4_part.avi  -c:v mpeg4 -bf 1 -g 50 -q:v 5 -data_partitioning 1 -ps 400 -vtag XVID
+m4 m4_odd.avi   -vf crop=200:150 -c:v mpeg4 -bf 0 -g 50 -q:v 4 -vtag XVID
+m4 m4_div3.avi  -c:v msmpeg4 -g 50 -q:v 4 -vtag DIV3
+# packed B-frames, as DivX and Xvid for Windows write them (ffmpeg cannot)
+[ -f $C/m4_packed.avi ] || python3 tests/packavi.py $C/m4_b.avi $C/m4_packed.avi
+make -s aviplay-sim
+for x in m4_xvid:0 m4_gmc:0 m4_b:1 m4_packed:1 m4_qpel:1 m4_ilace:0 m4_part:1 m4_odd:0 m4_div3:0; do
+    f=${x%:*}
+    for o in "" "-s 3.3"; do
+        printf '%s %s: ' $f "$o"
+        timeout 8 ./aviplay-sim $o $C/$f.avi 2>tests/trace.txt || true
+        FFV_IDCT=simple FFV_SHIFT=${x#*:} python3 tests/ffvcheck.py tests/trace.txt $C/$f.avi
+    done
+done
+echo "== MPEG-4: a flash and a beep of the same moment (4 s), with B-frames: shown together"
+[ -f $C/m4_sync.avi ] || ffmpeg -v error -y \
+    -f lavfi -i "color=black:s=320x240:r=25:d=6,drawbox=c=white:t=fill:enable='gte(n,100)'" \
+    -f lavfi -i "aevalsrc='if(gte(t,4),0.8*sin(2*PI*1000*t),0)':s=48000:d=6" \
+    -c:v mpeg4 -bf 2 -q:v 2 -vtag XVID -c:a pcm_s16le $C/m4_sync.avi
+timeout 8 ./aviplay-sim $C/m4_sync.avi 2>tests/trace.txt || true
+awk '/^TRACE h264 frame/ { if (n++ && $6 != last && !t) t = $8; last = $6 } END { printf "flash at %.2f s\n", t }' tests/trace.txt
+echo "== MPEG-4: dropped frames (empty chunks) after the first picture: it is shown at once"
+timeout 2 ./aviplay-sim $C/xvid_mp3.avi 2>tests/trace.txt || true
+awk '/^TRACE pts/ { print "first picture at", substr($2, 5); exit }' tests/trace.txt
+echo "== damaged MPEG-4 and DivX 3 files, under AddressSanitizer: no errors, no hang"
+make -s O=build-asan aviplay-sim CFLAGS="-fsanitize=address -fno-omit-frame-pointer -g" LDFLAGS="-fsanitize=address"
+for f in m4_packed m4_qpel m4_gmc m4_part m4_ilace m4_div3; do
+    for seed in 1 2 3; do
+        python3 tests/damage.py $C/$f.avi tests/damaged.avi $seed
+        r=0; timeout 20 ./aviplay-sim -n -s 1 tests/damaged.avi 2>tests/trace.txt || r=$?
+        echo "$f $seed: exit $r, AddressSanitizer errors: $(grep -c 'ERROR: AddressSanitizer' tests/trace.txt)"
+    done
+done
+rm -rf tests/damaged.avi aviplay-sim build-asan
 [ -f $C/div3_mp3.avi ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=640x352:rate=25 \
     -f lavfi -i "sine=frequency=800:sample_rate=44100:beep_factor=4" -t 20 \
     -c:v msmpeg4 -vtag DIV3 -b:v 900k -g 125 -c:a libmp3lame -b:a 128k $C/div3_mp3.avi
@@ -630,6 +673,35 @@ print("  from %s s: first picture %.3f, %d pictures, steps %s" % (sys.argv[1], p
 EOF2
     done
 done
+
+echo "== mpegplay: a program stream with one sequence header, begun in the middle"
+python3 - $M/vcd.mpg tests/one_seq.mpg <<'EOF2'
+import sys
+d = bytearray(open(sys.argv[1], 'rb').read()); i = d.find(b'\0\0\1\xb3') + 4
+while True:                         # the others become user data
+    i = d.find(b'\0\0\1\xb3', i)
+    if i < 0: break
+    d[i + 3] = 0xb2
+open(sys.argv[2], 'wb').write(d)
+EOF2
+timeout 2 ./mpegplay-sim -s 5 tests/one_seq.mpg 2>tests/trace.txt || true
+echo "$(grep -c 'TRACE pts' tests/trace.txt) pictures (0: WRONG)"
+rm -f tests/one_seq.mpg
+
+echo "== mpegplay: MPEG-4 video in a program stream is not taken for MPEG-1"
+ffmpeg -v error -y -f lavfi -i testsrc2=size=320x240:rate=25 -t 3 -c:v mpeg4 -g 10 -f mpeg tests/m4ps.mpg
+timeout 2 ./mpegplay-sim tests/m4ps.mpg 2>&1 | grep -v 'TRACE\|SIM' || true
+rm -f tests/m4ps.mpg
+
+echo "== MPEG-1/2 decoder (mpeg12dec.c) alone: against ffmpeg, its transform, damaged streams"
+gcc -O2 -std=c99 -pedantic -Wall -Wextra -I. -o tests/m12dump tests/m12dump.c mpeg12dec.c
+mkdir -p $C/m12
+# M12KIT: the test kit with conformance streams, if there
+python3 tests/m12check.py tests/m12dump ${M12KIT:--} $C/m12 || true
+[ -z "$M12KIT" ] || python3 tests/m12headers.py tests/m12dump "$M12KIT" $C/m12 || true
+gcc -O2 -I. -o tests/idcttest tests/idcttest.c -lm && tests/idcttest | tail -1
+gcc -g -O1 -I. -fsanitize=address,undefined -o tests/m12fuzz tests/m12fuzz.c mpeg12dec.c
+tests/m12fuzz 0 1000 $C/m12/m1_b.m1v $C/m12/m2_lace.m2v $C/m12/m2_ivlc.m2v $C/m12/m2_422.m2v 2>&1 | tail -1
 
 echo "== mpegplay: controls, two files, under AddressSanitizer"
 rm -f mpegplay-sim
@@ -1030,24 +1102,3 @@ make -s MULTI_WMV=0 multi
 ./tinyvid -n $C/qt_ac3.mov tests/clips/asf/mp43_wma2.wmv || true
 ls -l tinyvid | awk '{ print "(" $5 " bytes)" }' > /dev/null
 rm -f tinyvid
-echo "== xvidcore: XVID_TRIM=1 against all of its decoder, each picture to BGRA, RGB565, RGB555, I420"
-make -s O=build-xvidfull XVID_TRIM=0 build-xvidfull/libxvidcore.a
-make -s build/libxvidcore.a
-for b in build build-xvidfull; do
-    cc -O2 -I./third_party/xvidcore/src -o tests/xviddump-$(basename $b) tests/xviddump.c $b/libxvidcore.a -lm -lpthread
-done
-[ -f $C/qpel_b.m4v ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=352x288:rate=25 -t 4 \
-    -c:v mpeg4 -qscale:v 5 -flags +qpel -bf 2 $C/qpel_b.m4v
-[ -f $C/interlaced.m4v ] || ffmpeg -v error -y -f lavfi -i testsrc2=size=720x576:rate=25 -t 3 \
-    -c:v mpeg4 -qscale:v 5 -flags +ildct+ilme -top 1 -bf 1 $C/interlaced.m4v
-for f in xvid_mp3 divx_vbr dx50_pcm; do
-    [ -f $C/$f.m4v ] || ffmpeg -v error -y -i $C/$f.avi -c:v copy -f m4v $C/$f.m4v
-done
-for f in xvid_mp3 divx_vbr dx50_pcm qpel_b interlaced; do
-    for csp in BGRA:64 RGB565:2048 RGB555:1024 I420:2; do
-        a=$(tests/xviddump-build $C/$f.m4v ${csp#*:}); b=$(tests/xviddump-build-xvidfull $C/$f.m4v ${csp#*:})
-        [ "$a" = "$b" ] && r="the same" || r="DIFFERENT: $b"
-        echo "$f.m4v ${csp%:*}: $a, $r"
-    done
-done
-rm -rf build-xvidfull tests/xviddump-build tests/xviddump-build-xvidfull

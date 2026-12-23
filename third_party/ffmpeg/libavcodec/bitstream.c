@@ -275,7 +275,7 @@ int init_vlc_sparse(VLC *vlc, int nb_bits, int nb_codes,
              const void *symbols, int symbols_wrap, int symbols_size,
              int flags)
 {
-    VLCcode buf[nb_codes];
+    VLCcode buf[nb_codes + 1];  /* tinyvid: + 1, as later FFmpeg: COPY writes one past the last */
     int i, j;
 
     vlc->bits = nb_bits;

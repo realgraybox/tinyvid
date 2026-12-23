@@ -1,13 +1,12 @@
-/* config.h for FFmpeg 0.6.7's H.264 decoder as tinyvid builds it
- * (third_party/ffmpeg-0.6.7-h264): made by FFmpeg's configure with
+/* config.h for FFmpeg 0.6.7's decoders (H.264, MPEG-4 and others) as
+ * tinyvid builds them (third_party/ffmpeg): made by FFmpeg's configure with
  *   --disable-everything --enable-decoder=h264 --disable-asm --disable-yasm
  *   --disable-pthreads --enable-small (and the other parts disabled)
  * then made portable by hand: plain C, no assembly; the word size from the
  * compiler; no memalign (plain malloc: there is no SIMD to align for).
  * The C99 maths functions are the C library's (HAVE_LRINTF and so on: a
  * C library whose math.h declares them must have them; FFmpeg's own, in
- * libm.h, would clash with the declarations). Little-endian (x86), as the
- * Xvid build. */
+ * libm.h, would clash with the declarations). Little-endian (x86). */
 /* tinyvid: the WMV / VC-1 decoders (wmvplay, tinyvid) */
 #ifdef TINYVID_VC1
 #define TINYVID_VC1_ON 1
@@ -28,7 +27,7 @@
 
 #ifndef FFMPEG_CONFIG_H
 #define FFMPEG_CONFIG_H
-#define FFMPEG_CONFIGURATION "tinyvid: h264 decoder only, plain C (third_party/config/ffmpeg)"
+#define FFMPEG_CONFIGURATION "tinyvid: its video decoders only, plain C (third_party/config/ffmpeg)"
 #define FFMPEG_LICENSE "LGPL version 2.1 or later"
 #define FFMPEG_DATADIR "/usr/local/share/ffmpeg"
 #define CC_TYPE "gcc"
@@ -325,7 +324,7 @@
 #define CONFIG_MPEG_XVMC_DECODER 0
 #define CONFIG_MPEG1VIDEO_DECODER 0
 #define CONFIG_MPEG2VIDEO_DECODER 0
-#define CONFIG_MPEG4_DECODER 0
+#define CONFIG_MPEG4_DECODER 1
 #define CONFIG_MPEG4_VDPAU_DECODER 0
 #define CONFIG_MPEGVIDEO_DECODER 0
 #define CONFIG_MPEG_VDPAU_DECODER 0

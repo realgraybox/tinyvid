@@ -29,6 +29,8 @@
   based upon some outcommented c code from mpeg2dec (idct_mmx.c
   written by Aaron Holtzman <aholtzma@ess.engr.uvic.ca>)
  */
+/* tinyvid: pixels are clamped by arithmetic, as in later FFmpeg, not through
+ * ff_cropTbl, which the coefficients of a damaged frame could index past */
 #include "avcodec.h"
 #include "dsputil.h"
 #include "mathops.h"
@@ -165,7 +167,6 @@ static inline void idctSparseColPut (uint8_t *dest, int line_size,
                                      DCTELEM * col)
 {
         int a0, a1, a2, a3, b0, b1, b2, b3;
-        uint8_t *cm = ff_cropTbl + MAX_NEG_CROP;
 
         /* XXX: I did that only to give same values as previous code */
         a0 = W4 * (col[8*0] + ((1<<(COL_SHIFT-1))/W4));
@@ -216,28 +217,27 @@ static inline void idctSparseColPut (uint8_t *dest, int line_size,
             MAC16(b3, - W1, col[8*7]);
         }
 
-        dest[0] = cm[(a0 + b0) >> COL_SHIFT];
+        dest[0] = av_clip_uint8((a0 + b0) >> COL_SHIFT);
         dest += line_size;
-        dest[0] = cm[(a1 + b1) >> COL_SHIFT];
+        dest[0] = av_clip_uint8((a1 + b1) >> COL_SHIFT);
         dest += line_size;
-        dest[0] = cm[(a2 + b2) >> COL_SHIFT];
+        dest[0] = av_clip_uint8((a2 + b2) >> COL_SHIFT);
         dest += line_size;
-        dest[0] = cm[(a3 + b3) >> COL_SHIFT];
+        dest[0] = av_clip_uint8((a3 + b3) >> COL_SHIFT);
         dest += line_size;
-        dest[0] = cm[(a3 - b3) >> COL_SHIFT];
+        dest[0] = av_clip_uint8((a3 - b3) >> COL_SHIFT);
         dest += line_size;
-        dest[0] = cm[(a2 - b2) >> COL_SHIFT];
+        dest[0] = av_clip_uint8((a2 - b2) >> COL_SHIFT);
         dest += line_size;
-        dest[0] = cm[(a1 - b1) >> COL_SHIFT];
+        dest[0] = av_clip_uint8((a1 - b1) >> COL_SHIFT);
         dest += line_size;
-        dest[0] = cm[(a0 - b0) >> COL_SHIFT];
+        dest[0] = av_clip_uint8((a0 - b0) >> COL_SHIFT);
 }
 
 static inline void idctSparseColAdd (uint8_t *dest, int line_size,
                                      DCTELEM * col)
 {
         int a0, a1, a2, a3, b0, b1, b2, b3;
-        uint8_t *cm = ff_cropTbl + MAX_NEG_CROP;
 
         /* XXX: I did that only to give same values as previous code */
         a0 = W4 * (col[8*0] + ((1<<(COL_SHIFT-1))/W4));
@@ -288,21 +288,21 @@ static inline void idctSparseColAdd (uint8_t *dest, int line_size,
             MAC16(b3, - W1, col[8*7]);
         }
 
-        dest[0] = cm[dest[0] + ((a0 + b0) >> COL_SHIFT)];
+        dest[0] = av_clip_uint8(dest[0] + ((a0 + b0) >> COL_SHIFT));
         dest += line_size;
-        dest[0] = cm[dest[0] + ((a1 + b1) >> COL_SHIFT)];
+        dest[0] = av_clip_uint8(dest[0] + ((a1 + b1) >> COL_SHIFT));
         dest += line_size;
-        dest[0] = cm[dest[0] + ((a2 + b2) >> COL_SHIFT)];
+        dest[0] = av_clip_uint8(dest[0] + ((a2 + b2) >> COL_SHIFT));
         dest += line_size;
-        dest[0] = cm[dest[0] + ((a3 + b3) >> COL_SHIFT)];
+        dest[0] = av_clip_uint8(dest[0] + ((a3 + b3) >> COL_SHIFT));
         dest += line_size;
-        dest[0] = cm[dest[0] + ((a3 - b3) >> COL_SHIFT)];
+        dest[0] = av_clip_uint8(dest[0] + ((a3 - b3) >> COL_SHIFT));
         dest += line_size;
-        dest[0] = cm[dest[0] + ((a2 - b2) >> COL_SHIFT)];
+        dest[0] = av_clip_uint8(dest[0] + ((a2 - b2) >> COL_SHIFT));
         dest += line_size;
-        dest[0] = cm[dest[0] + ((a1 - b1) >> COL_SHIFT)];
+        dest[0] = av_clip_uint8(dest[0] + ((a1 - b1) >> COL_SHIFT));
         dest += line_size;
-        dest[0] = cm[dest[0] + ((a0 - b0) >> COL_SHIFT)];
+        dest[0] = av_clip_uint8(dest[0] + ((a0 - b0) >> COL_SHIFT));
 }
 
 static inline void idctSparseCol (DCTELEM * col)
@@ -412,7 +412,6 @@ void ff_simple_idct(DCTELEM *block)
 static inline void idct4col_put(uint8_t *dest, int line_size, const DCTELEM *col)
 {
     int c0, c1, c2, c3, a0, a1, a2, a3;
-    const uint8_t *cm = ff_cropTbl + MAX_NEG_CROP;
 
     a0 = col[8*0];
     a1 = col[8*2];
@@ -422,13 +421,13 @@ static inline void idct4col_put(uint8_t *dest, int line_size, const DCTELEM *col
     c2 = ((a0 - a2) << (CN_SHIFT - 1)) + (1 << (C_SHIFT - 1));
     c1 = a1 * C1 + a3 * C2;
     c3 = a1 * C2 - a3 * C1;
-    dest[0] = cm[(c0 + c1) >> C_SHIFT];
+    dest[0] = av_clip_uint8((c0 + c1) >> C_SHIFT);
     dest += line_size;
-    dest[0] = cm[(c2 + c3) >> C_SHIFT];
+    dest[0] = av_clip_uint8((c2 + c3) >> C_SHIFT);
     dest += line_size;
-    dest[0] = cm[(c2 - c3) >> C_SHIFT];
+    dest[0] = av_clip_uint8((c2 - c3) >> C_SHIFT);
     dest += line_size;
-    dest[0] = cm[(c0 - c1) >> C_SHIFT];
+    dest[0] = av_clip_uint8((c0 - c1) >> C_SHIFT);
 }
 
 #define BF(k) \
@@ -492,7 +491,6 @@ void ff_simple_idct248_put(uint8_t *dest, int line_size, DCTELEM *block)
 static inline void idct4col_add(uint8_t *dest, int line_size, const DCTELEM *col)
 {
     int c0, c1, c2, c3, a0, a1, a2, a3;
-    const uint8_t *cm = ff_cropTbl + MAX_NEG_CROP;
 
     a0 = col[8*0];
     a1 = col[8*1];
@@ -502,13 +500,13 @@ static inline void idct4col_add(uint8_t *dest, int line_size, const DCTELEM *col
     c2 = (a0 - a2)*C3 + (1 << (C_SHIFT - 1));
     c1 = a1 * C1 + a3 * C2;
     c3 = a1 * C2 - a3 * C1;
-    dest[0] = cm[dest[0] + ((c0 + c1) >> C_SHIFT)];
+    dest[0] = av_clip_uint8(dest[0] + ((c0 + c1) >> C_SHIFT));
     dest += line_size;
-    dest[0] = cm[dest[0] + ((c2 + c3) >> C_SHIFT)];
+    dest[0] = av_clip_uint8(dest[0] + ((c2 + c3) >> C_SHIFT));
     dest += line_size;
-    dest[0] = cm[dest[0] + ((c2 - c3) >> C_SHIFT)];
+    dest[0] = av_clip_uint8(dest[0] + ((c2 - c3) >> C_SHIFT));
     dest += line_size;
-    dest[0] = cm[dest[0] + ((c0 - c1) >> C_SHIFT)];
+    dest[0] = av_clip_uint8(dest[0] + ((c0 - c1) >> C_SHIFT));
 }
 
 #define RN_SHIFT 15
