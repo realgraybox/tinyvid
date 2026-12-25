@@ -1676,7 +1676,8 @@ static void clock_set(double pts)
  * it up again, so this runs before audio_fill(). */
 static void clock_sync(void)
 {
-    double t, a, e, k;
+    double t, e, k;
+    volatile double a;          /* volatile: x87 would keep more digits than last_a holds */
 
     if (!A.open || (A.eof && audio_queued() == 0))
         return;                     /* no sound: the clock runs freely */
