@@ -1,6 +1,3 @@
 Copied from https://github.com/realgraybox/audio
-commit 0d50636b7c41df9aa34695a8ab1e1faead2e3465
+commit 0231f53596391e68c689b0e0513de54c7bf2cd06
 (audio.c, audio.h, pcm.c, pcm.h, asoundlib.h, asound.h)
-
-Local change: pulse_request() waits at most AUDIO_PULSE_REPLY_MS for a
-reply (a server that never answered a latency request held the player).
