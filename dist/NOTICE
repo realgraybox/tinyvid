@@ -1,4 +1,7 @@
-tinyvid - notices for the binaries
+tinyvid - notices for the programs
+
+If you pass on programs you have built, put this file and licenses/ with them,
+and LICENSE from the top of the source.
 
 The programs aviplay, mpegplay, mp4play, wmvplay and tinyvid are built from the tinyvid
 source and the code listed below. aviplay, mp4play, wmvplay and tinyvid as a
@@ -8,14 +11,12 @@ has no such code; a static build of it contains the C library (below).
 
 Source code
 -----------
-The complete source these programs were built from is the tinyvid
-repository at the tag named in BUILDINFO:
+The source of these programs, with the Makefile that builds them:
 
     https://github.com/realgraybox/tinyvid
 
-and the source archive attached to the same release
-(tinyvid-<version>-src.tar.gz). It includes the Makefile used to build
-them; BUILDINFO records the compiler and options.
+Whoever gets a program with LGPL code in it must be able to get the source it
+was built from: pass on that source too, with your changes if you made any.
 
 Code in the programs
 --------------------
@@ -104,7 +105,8 @@ license.
 minimp3 (MPEG audio decoder)
     By lieff. CC0 1.0: dedicated to the public domain.
 
-stb_image (JPEG decoder; aviplay and mp4play built with MJPEG=1)
+stb_image (JPEG decoder; aviplay, mp4play and tinyvid,
+unless built with MJPEG=0)
     By Sean Barrett. Public domain.
 
 xbmfont (on-screen text; realgraybox/xbmfont)
@@ -116,13 +118,14 @@ X11 client libraries (static builds only)
     libXext: MIT/X11 licenses, notices in licenses/X11-libs.txt.
 
 The C library (static builds only)
-    Static builds contain parts of the C library they were linked with
-    (uClibc or glibc; BUILDINFO says which version), under the GNU Lesser
-    General Public License 2.1 (licenses/LGPL-2.1.txt). Because the
-    complete source of the programs is available (above), you can rebuild
-    and relink them with a modified C library. The C library's own source
-    is available from its project, and for the uClibc release it is also
-    attached to the release on GitHub.
+    Static builds contain parts of the C library they were linked with.
+    musl (as in i386-musl-kit): MIT license; its text is in the file
+    COPYRIGHT of musl's source, and in licenses/ of the finished kit: put it
+    with the programs.
+    uClibc or glibc: GNU Lesser General Public License 2.1
+    (licenses/LGPL-2.1.txt); pass on the source of that C library too.
+    Because the complete source of the programs is available (above), they
+    can be rebuilt and relinked with a modified C library.
 
 Dynamic builds use the system's C library and Xlib and contain neither.
 

@@ -231,7 +231,7 @@ EOF2
 fi
 
 echo "== mp4play: QuickTime (.mov) and MP4: sound against ffmpeg's decoding, timing, jumps"
-# Motion-JPEG too: a player built with MJPEG=1 for this part
+# with players of their own build, whatever MJPEG was given for the rest
 make -s O=build-mjpeg MJPEG=1 aviplay-sim mp4play-sim && mkdir -p tests/bin &&
     mv aviplay-sim tests/bin/aviplay-mjpeg-sim && mv mp4play-sim tests/bin/mp4play-mjpeg-sim
 QV="-f lavfi -i testsrc2=size=320x240:rate=25 -f lavfi -i sine=frequency=1000:sample_rate=44100:beep_factor=4 -t 10"

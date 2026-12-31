@@ -10,7 +10,7 @@
 #             streams (.m1v, .m2v); MP2, AC3, LPCM
 #
 #   make                      the four players, native build (dynamic,
-#                             unless the toolchain is i386/uclibc: static)
+#                             unless the toolchain is i386 or uClibc: static)
 #   make aviplay | mp4play | wmvplay | mpegplay   one of them
 #   make multi                tinyvid: all players in one program, which
 #                             picks the player per file (smaller in static
@@ -19,10 +19,12 @@
 #   make install-multi        tinyvid, plus links aviplay, mp4play, wmvplay, mpegplay
 #                             (LINK="ln -f" for hard links)
 #   make STATIC=1             static build
-#   make CC=i386-linux-uclibc-gcc
+#   make CC=i386-musl-gcc     small static i386 programs, with
+#                             github.com/realgraybox/i386-musl-kit
 #
 # What each player decodes (tinyvid: all that any of them has):
-#   make MJPEG=1              aviplay, mp4play: Motion-JPEG (stb_image, ~+30 KB)
+#   make MJPEG=0              aviplay, mp4play: no Motion-JPEG (stb_image, ~15 KB
+#                             less)
 #   make DIVX3=0              aviplay, wmvplay: no DivX 3 / MS-MPEG4 v3 video
 #                             (where VC1=1 it plays anyway)
 #   make WMA=0                aviplay, wmvplay: no WMA (Windows Media Audio v1/v2) sound
@@ -41,8 +43,8 @@
 #   make MULTI_WMV=0          tinyvid: no wmvplay (ASF files), nor its codecs
 #                             that only it has (WMA Pro; FFmpeg's WMV / VC-1
 #                             unless AVI_VC1=1)
-#   make MP2=1                aviplay, mp4play: also MPEG-1/2 Layer I/II sound
-#                             (mpegplay always has it)
+#   make MP2=0                aviplay, mp4play: no MPEG-1/2 Layer I/II sound (~4 KB
+#                             less; mpegplay always has it)
 #   make AC3=0                aviplay, mp4play: no AC3 sound (~15 KB
 #                             less; mpegplay always has it)
 #   make AAC=0                mp4play: no AAC sound, ~24 KB less
@@ -55,10 +57,6 @@
 #   make AUDIO="oss"          audio backends: any of pulse oss tinyalsa
 #   make DEBUG=1              debug output, no stripping
 #   make sizes                what each part adds to each player
-#   make release              binary release of this build (the players,
-#                             tinyvid, licenses, checksums); see RELEASING.md
-#   make release UPX=1        the same with UPX-packed programs
-#   make dist                 source archive of the checked-out tag/commit
 #
 # FFmpeg's decoders (third_party/ffmpeg) are compiled by this Makefile with
 # the same compiler and flags; its configure script is not used.
@@ -73,11 +71,11 @@ PLAYERS  = aviplay mpegplay mp4play wmvplay
 O        = build
 VERSION := $(shell cat VERSION)
 
-MJPEG   ?= 0
+MJPEG   ?= 1
 DIVX3   ?= 1
 WMA     ?= 1
 WMAPRO  ?= 1
-MP2     ?= 0
+MP2     ?= 1
 AC3     ?= 1
 AAC     ?= 1
 H264    ?= 1
@@ -217,7 +215,7 @@ endif
 LDLIBS += $(X11_EXT) $(X11_LIBS) -lm
 
 # The options of this build, kept in $(O)/config: when they change, every
-# object is rebuilt (make STATIC=1 after make, or make release MJPEG=1 ...).
+# object is rebuilt (make STATIC=1 after make).
 CONFIG := $(CC)|$(STATIC)|$(XSHM)|$(MJPEG)|$(DIVX3)|$(WMA)|$(WMAPRO)|$(MP2)|$(AC3)|$(AAC)|$(H264)|$(AVI_H264)|$(VC1)|$(AVI_VC1)|$(AVI_MPEG12)|$(AVI_AAC)|$(AVI_MOV)|$(MULTI_WMV)|$(SMALL_FONTS)|$(DEBUG)|$(AUDIO)|$(OPT)|$(CFLAGS)|$(LDFLAGS)|$(VERSION)
 CONFIG_STAMP = $(O)/config
 $(shell mkdir -p $(O); echo '$(subst ','',$(CONFIG))' > $(O)/config.new; \
@@ -265,7 +263,7 @@ FF_FLAGS   = -std=c99 -DHAVE_AV_CONFIG_H -DTINYVID_H264 -DTINYVID_VC1 -D_ISOC99_
              -I./third_party/config/ffmpeg -I./$(FF_DIR)
 
 # ---------------------------------------------------------------- rules
-.PHONY: all multi clean install install-multi uninstall size sizes release dist
+.PHONY: all multi clean install install-multi uninstall size sizes
 
 all: $(PLAYERS)
 
@@ -387,23 +385,6 @@ size: $(PLAYERS)
 
 clean:
 	rm -rf $(O) $(PLAYERS) tinyvid aviplay-sim mpegplay-sim mp4play-sim wmvplay-sim
-
-# Binary release of this build: tinyvid-VERSION-linux-ARCH-LIBC-LINKAGE.tar.gz
-# and its .sha256, in the top directory. Build from a clean tree at the
-# release tag (make clean first), with the options you want to ship.
-UPX ?= 0
-SHA256SUM ?= sha256sum
-release: $(PLAYERS) tinyvid
-	@VERSION="$(VERSION)" CC="$(CC)" O="$(O)" STATIC="$(STATIC)" UPX="$(UPX)" \
-	 SHA256SUM="$(SHA256SUM)" CFLAGS="$(CFLAGS)" LDFLAGS="$(LDFLAGS)" \
-	 OPTIONS="STATIC=$(STATIC) XSHM=$(XSHM) MJPEG=$(MJPEG) DIVX3=$(DIVX3) WMA=$(WMA) WMAPRO=$(WMAPRO) MP2=$(MP2) AC3=$(AC3) AAC=$(AAC) H264=$(H264) AVI_H264=$(AVI_H264) VC1=$(VC1) AVI_VC1=$(AVI_VC1) AVI_MPEG12=$(AVI_MPEG12) AVI_AAC=$(AVI_AAC) AVI_MOV=$(AVI_MOV) MULTI_WMV=$(MULTI_WMV) SMALL_FONTS=$(SMALL_FONTS) AUDIO=$(strip $(AUDIO))" \
-	 sh tools/release.sh
-
-# Source archive of what is checked in (git archive), with its .sha256.
-dist:
-	git archive --format=tar --prefix=tinyvid-$(VERSION)/ HEAD | gzip -9 > tinyvid-$(VERSION)-src.tar.gz
-	$(SHA256SUM) tinyvid-$(VERSION)-src.tar.gz > tinyvid-$(VERSION)-src.tar.gz.sha256
-	@cat tinyvid-$(VERSION)-src.tar.gz.sha256
 
 install: $(PLAYERS)
 	install -d $(DESTDIR)$(BINDIR)

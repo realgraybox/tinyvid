@@ -31,7 +31,7 @@
  * would; decoding, jumps and timing are then aviplay's own.
  *
  *   video: MPEG-4 ASP ('mp4v', DivX, Xvid; stream headers from 'esds', 'glbl'),
- *          Motion-JPEG ('jpeg', 'mjpa', 'AVDJ', 'dmb1') with MJPEG=1
+ *          Motion-JPEG ('jpeg', 'mjpa', 'AVDJ', 'dmb1') unless MJPEG=0
  *   sound: PCM ('twos', 'sowt', 'raw ', 'NONE', 'lpcm' integer), u-law,
  *          A-law, Apple IMA4 ('ima4'), MP3 ('.mp3'), AC3 ('ac-3'), AAC-LC
  *          ('mp4a', with AAC=1; one access unit a chunk)

@@ -38,6 +38,8 @@ four players and picks the right one for each file.
 - MPEG-2: HD films, and films marked as BT.709, have the right colours, and
   4:3 and 16:9 films the right shape (they were 2 % too wide).
 - `mpegplay -s` works in films that have their sequence header only once.
+- 32-bit builds: the clock could stall, because the processor keeps more digits
+  than the program stored.
 
 **For other programs**
 
@@ -62,18 +64,13 @@ license, `ac3stereo.c` and `mpeg12dec.c`. They were written by an AI model
 - AC3 streams of the non-standard "half rate" kind (below 32 kHz) and MPEG-1 D
   pictures, both very rare, are no longer played.
 
-## Downloads
+## Building it
 
-| file | for |
-|---|---|
-| `tinyvid-1.2.0-linux-i386-uclibc-static.tar.gz` | any 32-bit or 64-bit x86 Linux with X11: static, needs no libraries |
-| `tinyvid-1.2.0-linux-x86_64-glibc-dynamic.tar.gz` | 64-bit Linux with glibc and libX11 (the glibc version it needs is in BUILDINFO) |
-| `tinyvid-1.2.0-src.tar.gz` | the source both were built from |
-| `*.sha256` | SHA-256 checksum of each archive: `sha256sum -c FILE.sha256` |
-
-Each binary archive holds `aviplay`, `mp4play`, `wmvplay`, `mpegplay`,
-`tinyvid` (all of them in one), `tinyvid.sh`, INSTALL, README, NOTICE, the
-licenses, BUILDINFO (how it was built) and SHA256SUMS for the programs.
+There are no binary releases from 1.2 on: `make` builds the players in a
+minute or so. For small static programs that run on almost any x86 Linux there
+is [i386-musl-kit](https://github.com/realgraybox/i386-musl-kit); the README
+has the commands. Motion-JPEG and MPEG layer I/II sound are now in every build
+unless left out with `MJPEG=0` and `MP2=0`.
 
 ## What it plays
 
@@ -98,6 +95,6 @@ that plays, `tinyvid.sh` prints the command.
 
 tinyvid's own code is under the zlib license. aviplay, mp4play, wmvplay and
 tinyvid contain FFmpeg's decoders, so as whole programs they are distributed
-under the GNU LGPL version 2.1 or later. mpegplay has no such code; the static
-build of it contains the C library, which is LGPL. NOTICE in each archive lists
-all the code and its licenses.
+under the GNU LGPL version 2.1 or later. mpegplay has no such code. A static
+build also contains the C library: musl is under the MIT license, uClibc and
+glibc under the LGPL. `dist/NOTICE` lists all the code and its licenses.

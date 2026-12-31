@@ -7,8 +7,8 @@ Small video players for X11 on Linux: the video counterpart to
 family of files well (one container and the codecs found in it), with no
 libraries beyond Xlib: the decoders are built in. Sound goes through [audio](https://github.com/realgraybox/audio)
 (PulseAudio/PipeWire, OSS or TinyALSA), and the sound card is the clock, so
-picture and sound stay together. They build with gcc 3.4 and uClibc as small
-static binaries as well as with a current glibc.
+picture and sound stay together. They build with gcc 3.4 and musl or uClibc as
+small static binaries as well as with a current gcc and glibc.
 
     aviplay     AVI of any size (OpenDML too): Xvid, DivX 4/5 (MPEG-4 ASP),
                 DivX 3, Motion-JPEG, MPEG-1/2; MP3, MP2, AC3, WMA, PCM, u-law/A-law,
@@ -61,11 +61,29 @@ libxvid and libmp3lame, `-c:v libxvid -c:a libmp3lame` works as well.
 
 ## Building
 
+There are no binary releases: download the source and build it. It needs a C
+compiler, make and Xlib with its headers, nothing else.
+
+    make && make multi      # for your own system: the four players, and tinyvid
+
+For small static programs that run on almost any x86 Linux, build
+[i386-musl-kit](https://github.com/realgraybox/i386-musl-kit) once, then:
+
+    export PATH=/path/i386-musl/bin:$PATH
+    make clean
+    make CC=i386-musl-gcc && make CC=i386-musl-gcc multi
+
+If you pass on programs you have built, `dist/` has the notices and licenses
+that go with them.
+
+All the choices:
+
     make                    # the four players, native build
     make aviplay            # or one of them (aviplay, mp4play, mpegplay)
     make STATIC=1           # static build
-    make CC=i386-linux-uclibc-gcc     # i386 / uclibc toolchains link static by default
-    make MJPEG=1 MP2=1      # aviplay, mp4play: Motion-JPEG and MPEG layer I/II sound
+    make CC=i386-musl-gcc   # i386 (and uClibc) toolchains link static by default
+    make MJPEG=0            # aviplay, mp4play without Motion-JPEG video, ~15 KB less
+    make MP2=0              # aviplay, mp4play without MPEG layer I/II sound, ~4 KB less
     make AC3=0              # aviplay, mp4play without AC3 sound, ~15 KB less
     make DIVX3=0            # aviplay without DivX 3 video, ~40 KB less
     make WMA=0              # aviplay without WMA sound, ~20 KB less
@@ -85,7 +103,6 @@ libxvid and libmp3lame, `-c:v libxvid -c:a libmp3lame` works as well.
     make AUDIO="oss"        # choose sound backends: pulse oss tinyalsa
     make DEBUG=1
     make sizes              # what each library/object adds to each player
-    make release            # binary release archive of this build (RELEASING.md)
     make install PREFIX=/usr/local      # aviplay, mp4play, wmvplay, mpegplay, tinyvid.sh
 
     make multi              # tinyvid: all players in one program
@@ -115,8 +132,8 @@ compiled by this Makefile with the same compiler and flags, FFmpeg's (in
 tree builds for 32- and 64-bit. Unused code (FFmpeg's other codecs, unused
 audio paths) is dropped by `--gc-sections`.
 
-Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 387 KB, mp4play
-477 KB, wmvplay 492 KB, mpegplay 151 KB, tinyvid 696 KB (about 16 KB less each with
+Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 403 KB, mp4play
+493 KB, wmvplay 508 KB, mpegplay 151 KB, tinyvid 712 KB (about 16 KB less each with
 `SMALL_FONTS=1`). Of mp4play, the H.264 decoder is about 150 KB; of wmvplay,
 the WMV decoders about 100 KB (all share FFmpeg's common parts). The options
 say what each player has; tinyvid has all that any of them has, with each
@@ -273,12 +290,12 @@ pictures are interlaced; Xvid and DivX films are progressive almost always.
 | files | AVI, and OpenDML (AVI 2.0) of any size: films over 1 GB, captures |
 | video | MPEG-4 ASP: Xvid, DivX 4/5, FMP4 (B-frames, packed bitstreams, quarter-pel and GMC too) |
 | | DivX 3 / MS-MPEG4 v3 (`DIV3`, `MP43`, `DIV4`, `DIV5`, `DIV6`, `AP41`, ...); not with `make DIVX3=0` |
-| | Motion-JPEG with `make MJPEG=1`, interlaced too (a JPEG a field: capture cards, `mjpa`), and without Huffman tables in the frames ("AVI1") |
+| | Motion-JPEG (not with `make MJPEG=0`), interlaced too (a JPEG a field: capture cards, `mjpa`), and without Huffman tables in the frames ("AVI1") |
 | | MPEG-1 and MPEG-2 (`mpg1`, `mpg2`: old screen recorders such as xvidcap, some capture cards), with mpegplay's decoder; not with `make AVI_MPEG12=0`. xvidcap often named such AVI files `.mpg`: they play all the same |
 | sound | MP3 (CBR and VBR), AC3 (mixed down to stereo; not with `make AC3=0`) |
 | | WMA v1 and v2 (Windows Media Audio, `0x160`, `0x161`: DivX 3 films); not with `make WMA=0` |
 | | uncompressed PCM 8/16 bit, u-law, A-law, IMA ADPCM, Microsoft ADPCM |
-| | MPEG-1/2 Layer I/II with `make MP2=1` |
+| | MPEG-1/2 Layer I/II (not with `make MP2=0`) |
 | | H.264 AVI files (`H264`, `X264`, `AVC1`, ...) with `make AVI_H264=1` (as mp4play's) |
 | | WMV 7/8/9, VC-1 and MS-MPEG4 v1/v2 AVI files with `make AVI_VC1=1` (as wmvplay's; DivX 3 then through FFmpeg too) |
 | | AAC sound in AVI files (`0xFF`) with `make AVI_AAC=1` (as mp4play's) |
@@ -314,9 +331,9 @@ mixed down to stereo.
 | files | MP4 and QuickTime (`.mp4`, `.m4v`, `.mov`, `.qt`); the movie header at the start or the end |
 | video | H.264 (`avc1`) Baseline, Main and High profile, 8-bit 4:2:0: CAVLC and CABAC, B-frames (pyramids too), weighted prediction, 8x8 transform, up to 16 reference frames, interlaced (field pictures and MBAFF), any picture size (cropped); not with `make H264=0` |
 | | MPEG-4 ASP (`mp4v`, DivX, Xvid: cameras, phones, QuickTime-era encoders), as aviplay's |
-| | Motion-JPEG with `make MJPEG=1` (`jpeg`, `mjpa`: cameras), interlaced too |
+| | Motion-JPEG (`jpeg`, `mjpa`: cameras; not with `make MJPEG=0`), interlaced too |
 | sound | AAC-LC, mono to 7.1 (mixed down to stereo; HE-AAC plays its core without SBR); not with `make AAC=0` |
-| | MP3, AC3 (not with `make AC3=0`), PCM (`twos`, `sowt`, `raw `, `lpcm`), u-law, A-law, Apple IMA4 (`ima4`); MPEG-1/2 Layer I/II with `make MP2=1` |
+| | MP3, AC3 (not with `make AC3=0`), PCM (`twos`, `sowt`, `raw `, `lpcm`), u-law, A-law, Apple IMA4 (`ima4`); MPEG-1/2 Layer I/II (not with `make MP2=0`) |
 
 Not supported: the old QuickTime codecs (Sorenson, Cinepak: refused with a
 message), Vorbis sound (the picture plays without it), compressed movie
@@ -574,14 +591,13 @@ manager to test EWMH fullscreen.
                   fonts are the X11 misc-fixed fonts, public domain
     tests/        test scripts (sh tests/run.sh)
     tools/        mapsize.awk: size per library from a link map;
-                  release.sh: packs a binary release (make release);
                   gen_wmatab.py, gen_aactab.py: make wmatab.h and
                   aactab.h (gen_msmpeg4tab.py: what they share);
                   h262_tables.py: checks mpeg12dec.c's tables against
                   the text of the standard
-    dist/         what a binary release carries besides the programs:
-                  NOTICE, INSTALL, license texts
-    VERSION, RELEASE_NOTES.md, RELEASING.md
+    dist/         what goes with programs you pass on: NOTICE, license
+                  texts
+    VERSION, RELEASE_NOTES.md
 
 ## License
 
@@ -592,10 +608,11 @@ BSD-3-Clause), minimp3 and stb_image public domain. wmadec.c,
 wmapro.c, mdct.c, aacdec.c, their headers and tables, ported from FFmpeg, ffvdec.c and
 FFmpeg's own files in third_party/ffmpeg are under the GNU LGPL
 version 2.1 or later (vlc.h is zlib). So the programs with FFmpeg code in
-them (aviplay, mp4play, wmvplay, tinyvid) are distributed under the LGPL: a
-binary release comes with its text and the source it was built from (this
-repository at the release's tag). mpegplay has no LGPL code of its own; a
-static build of any program contains the C library, which is LGPL if it is
-uClibc or glibc. Nothing here is under the GPL. `dist/NOTICE` lists
-every part of the binaries and its license; RELEASING.md says how a release is
-made.
+them (aviplay, mp4play, wmvplay, tinyvid) are under the LGPL as a whole: pass
+them on with its text and the source they were built from. mpegplay has no LGPL
+code of its own; a static build of any program contains the C library, which is
+MIT if it is musl and LGPL if it is uClibc or glibc. `dist/NOTICE` lists every
+part of the programs and its license.
+
+Nothing here is under the GPL. Versions up to 1.1.0 contained GPL libraries;
+since 1.2.0 there are none.
