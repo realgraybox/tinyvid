@@ -1,8 +1,19 @@
-# tinyvid 1.2.0
+# tinyvid 1.2.1
 
 MP4 and Windows Media files play, DivX 3 too, and nothing in tinyvid is under
 the GPL any more. Small video players for X11 on Linux: the decoders are
-built in, nothing beyond Xlib is needed.
+built in, nothing beyond Xlib and libXext is needed.
+
+## New in 1.2.1
+
+- PulseAudio: with some servers and sound cards a film stood still at the
+  start, without sound, or after the sound had run dry. The player and the
+  server waited for each other.
+- PulseAudio: a server that never answers no longer holds up closing.
+- Pictures go to the screen through shared memory (MIT-SHM) by default. In
+  fullscreen that saves more than a quarter of the processor time. It needs
+  libXext; `make XSHM=0` builds without it, as before.
+- README: building for slow computers.
 
 ## New in 1.2
 

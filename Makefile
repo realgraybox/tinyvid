@@ -52,8 +52,8 @@
 #                             with MPEG-4 ASP or Motion-JPEG only
 #   make SMALL_FONTS=1        on-screen text from the 6x13 font only (~17 KB
 #                             smaller; large screens get it scaled up)
-#   make XSHM=1               MIT-SHM pictures (needs libXext): pictures cost
-#                             the X connection almost nothing
+#   make XSHM=0               no MIT-SHM pictures: without libXext, but every
+#                             picture goes through the X connection
 #   make AUDIO="oss"          audio backends: any of pulse oss tinyalsa
 #   make DEBUG=1              debug output, no stripping
 #   make sizes                what each part adds to each player
@@ -86,7 +86,7 @@ AVI_MPEG12 ?= 1
 AVI_AAC ?= 0
 AVI_MOV ?= 0
 MULTI_WMV ?= 1
-XSHM    ?= 0
+XSHM    ?= 1
 SMALL_FONTS ?= 0
 DEBUG   ?= 0
 AUDIO   ?= pulse oss tinyalsa

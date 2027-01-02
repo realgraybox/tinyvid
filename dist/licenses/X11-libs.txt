@@ -3,7 +3,7 @@ X11 client libraries
 Static builds (the uClibc release) contain code from the X.Org client
 libraries below; their copyright and permission notices follow. Which of
 them a build holds depends on the toolchain's Xlib: libX11 always, libxcb,
-libXau and libXdmcp when Xlib uses XCB, libXext with XSHM=1. Dynamic builds
+libXau and libXdmcp when Xlib uses XCB, libXext unless built with XSHM=0. Dynamic builds
 use the system's libraries and contain none of this code.
 
 The notices were collected from the X.Org releases (as packaged by Debian);

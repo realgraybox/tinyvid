@@ -5,7 +5,7 @@
 Small video players for X11 on Linux: the video counterpart to
 [tinyplay](https://github.com/realgraybox/tinyplay). Each player plays one
 family of files well (one container and the codecs found in it), with no
-libraries beyond Xlib: the decoders are built in. Sound goes through [audio](https://github.com/realgraybox/audio)
+libraries beyond Xlib and libXext: the decoders are built in. Sound goes through [audio](https://github.com/realgraybox/audio)
 (PulseAudio/PipeWire, OSS or TinyALSA), and the sound card is the clock, so
 picture and sound stay together. They build with gcc 3.4 and musl or uClibc as
 small static binaries as well as with a current gcc and glibc.
@@ -62,7 +62,8 @@ libxvid and libmp3lame, `-c:v libxvid -c:a libmp3lame` works as well.
 ## Building
 
 There are no binary releases: download the source and build it. It needs a C
-compiler, make and Xlib with its headers, nothing else.
+compiler, make, and Xlib and libXext with their headers (Debian: libx11-dev,
+libxext-dev), nothing else; `make XSHM=0` does without libXext.
 
     make && make multi      # for your own system: the four players, and tinyvid
 
@@ -98,7 +99,7 @@ All the choices:
     make MULTI_WMV=0        # tinyvid without wmvplay (ASF files) and the codecs only it has
     make AAC=0              # mp4play without AAC sound, ~24 KB less
     make H264=0             # mp4play without H.264 (MPEG-4 ASP and MJPEG only), ~150 KB less
-    make XSHM=1             # MIT-SHM pictures (needs libXext), see below
+    make XSHM=0             # without libXext: no MIT-SHM pictures, slower; see below
     make SMALL_FONTS=1      # on-screen text from the small font only (~16 KB less)
     make AUDIO="oss"        # choose sound backends: pulse oss tinyalsa
     make DEBUG=1
@@ -125,7 +126,7 @@ code, or `-static`. All players, and tinyvid, read files over 2 GB on
 32-bit systems too; a C library without large file support needs
 `make CFLAGS=-DNO_LFS` (files up to 2 GB then).
 
-Needs only a C compiler (gcc 3.4 or newer) and Xlib. The decoders are
+Needs only a C compiler (gcc 3.4 or newer), Xlib and libXext. The decoders are
 compiled by this Makefile with the same compiler and flags, FFmpeg's (in
 `third_party/`, with small changes) too: its `configure` script is not used
 (a small `config.h` in `third_party/config/` takes its place). Plain C, no assembly, so the same
@@ -133,13 +134,31 @@ tree builds for 32- and 64-bit. Unused code (FFmpeg's other codecs, unused
 audio paths) is dropped by `--gc-sections`.
 
 Sizes (x86-64, gcc 13, `-Os`, stripped, dynamic): aviplay 403 KB, mp4play
-493 KB, wmvplay 508 KB, mpegplay 151 KB, tinyvid 712 KB (about 16 KB less each with
+497 KB, wmvplay 508 KB, mpegplay 155 KB, tinyvid 716 KB (about 16 KB less each with
 `SMALL_FONTS=1`). Of mp4play, the H.264 decoder is about 150 KB; of wmvplay,
 the WMV decoders about 100 KB (all share FFmpeg's common parts). The options
 say what each player has; tinyvid has all that any of them has, with each
 decoder once. `make sizes`
 (or `make MAP=file.map` and `awk -f tools/mapsize.awk file.map`) shows where
 the bytes of your own build come from.
+
+### Slow computers
+
+`-O3` makes the programs larger (mpegplay by 60 %, the others twice as large) and
+the decoders faster; a DVD took about a fifth less processor time with it:
+
+    make clean
+    make CFLAGS=-O3
+
+On a computer too slow for a film, pictures are left out and the sound goes on.
+To see how many are shown, build with the trace and count them:
+
+    make CFLAGS="-O3 -DTINYVID_TRACE" mpegplay
+    time timeout 60 ./mpegplay -f film.vob 2>log.txt
+    grep -c 'TRACE pts' log.txt
+
+A film of 25 pictures a second should give close to 1500 in 60 seconds. `user`
+and `sys` are the player's own processor time, without the X server's.
 
 ## Using
 
@@ -486,9 +505,8 @@ decodes them (`video/player.h` says how).
   up. Without MIT-SHM the picture is sent in ~32 KB strips, each only when
   the connection has room, because a window manager may freeze the server
   while a window is dragged and a big write would then block. With
-  `XSHM=1` a picture costs the connection a few bytes; this is the most
-  robust choice where libXext is available (it falls back to strips on a
-  remote display). Requests that can wait (hiding the pointer, holding off
+  MIT-SHM (not with `make XSHM=0`) a picture costs the connection a few
+  bytes; it falls back to strips on a remote display. Requests that can wait (hiding the pointer, holding off
   the screen saver) wait while the connection is full, because Xlib blocks
   on any write until the server reads again. A window resize takes effect
   in one place, together with the new picture, so a picture is never sent
