@@ -47,6 +47,13 @@ already gave an underrun. A program that needs a short delay, such as
 a game, sets both lower, e.g. 60 and 10. Ctrl-C handlers should call
 audio_drop(), which does not wait for the buffer to play out.
     -DAUDIO_PULSE_STALL_MS=2000 – how long a write waits for room
+    -DAUDIO_PULSE_REPLY_MS=1000 – how long to wait for an answer
+    -DAUDIO_PULSE_SILENT_MS=300 – how long a write waits for room once
+        the server has left a request without an answer
+
+With a period, playing starts once two periods are queued. Before,
+PulseAudio waited for the whole buffer less one period (180 ms), and a
+program that kept less queued and waited for it to play never started.
 
 audio_write() waits only until the server has room for more audio,
 the same way a write to /dev/dsp waits. If the server takes nothing

@@ -1008,6 +1008,9 @@ static void audio_close_tinyalsa(int drain) {
 #ifndef AUDIO_PULSE_STALL_MS
 #define AUDIO_PULSE_STALL_MS            2000    /* no room for this long: give up */
 #endif
+#ifndef AUDIO_PULSE_SILENT_MS
+#define AUDIO_PULSE_SILENT_MS           300     /* the same, once it left us without an answer */
+#endif
 #ifndef AUDIO_PULSE_REPLY_MS
 #define AUDIO_PULSE_REPLY_MS            1000    /* no answer for this long: give up */
 #endif
@@ -1019,6 +1022,8 @@ static uint32_t pulse_channel = PULSE_INVALID;
 static size_t pulse_requested;          /* bytes the server asked for */
 static int pulse_dead;
 static int pulse_stalled;              /* a write gave up: the server is not playing */
+static int pulse_silent;               /* it left a request without an answer */
+static int pulse_patience;             /* ms to wait for an answer beyond AUDIO_PULSE_REPLY_MS */
 static uint32_t pulse_sink_bytes;       /* the server's own buffer (configured) */
 /* audio_queued_pulse(): last answer to the latency query */
 static int pulse_lat_ok;                /* the server answers it */
@@ -1027,6 +1032,7 @@ static int pulse_lat_playing;
 static double pulse_lat_wall;           /* ms, when it came */
 static long long pulse_lat_bytes;       /* queued then, in bytes */
 static long long pulse_sent;            /* bytes sent since */
+static long long pulse_total;           /* bytes sent since the stream was opened */
 static unsigned char pulse_rx[PULSE_RX_MAX];
 static size_t pulse_rx_len;
 
@@ -1287,11 +1293,12 @@ static int pulse_request(struct pulse_ts *t, size_t *pos) {
         pfd.fd = pulse_fd;
         pfd.events = POLLIN;
         pfd.revents = 0;
-        r = poll(&pfd, 1, AUDIO_PULSE_REPLY_MS);
+        r = poll(&pfd, 1, AUDIO_PULSE_REPLY_MS + pulse_patience);
         if (r < 0 && errno == EINTR)
             continue;
         if (r == 0) {
             fprintf(stderr, "Pulse: the server did not answer\n");
+            pulse_silent = 1;
             return -1;
         }
         r = r < 0 ? -1 : pulse_read_packet();
@@ -1446,11 +1453,14 @@ static void pulse_reset(void) {
     pulse_requested = 0;
     pulse_dead = 0;
     pulse_stalled = 0;
+    pulse_silent = 0;
+    pulse_patience = 0;
     pulse_tag = 0;
     pulse_sink_bytes = 0;
     pulse_lat_ok = 0;
     pulse_lat_have = 0;
     pulse_sent = 0;
+    pulse_total = 0;
 }
 
 static int audio_init_pulse(int rate, int channels) {
@@ -1458,7 +1468,7 @@ static int audio_init_pulse(int rate, int channels) {
     struct pulse_ts t;
     size_t pos;
     uint32_t v, index, missing, tlength, minreq = PULSE_INVALID;
-    uint32_t maxlength, prebuf;
+    uint32_t maxlength, prebuf = PULSE_INVALID;
     uint64_t sink_usec;
     int i, early = 0;
 
@@ -1508,6 +1518,10 @@ static int audio_init_pulse(int rate, int channels) {
         if (minreq == 0)
             minreq = 1;
         minreq *= (uint32_t)channels * 2u;
+        /* Start playing after two periods. Left to itself the server
+           waits for tlength - minreq; a caller that keeps less than that
+           queued, and waits for it to play, would wait forever. */
+        prebuf = minreq < tlength / 2 ? minreq * 2 : tlength;
     }
 #endif
 
@@ -1531,7 +1545,7 @@ static int audio_init_pulse(int rate, int channels) {
     ts_u32(&t, PULSE_INVALID);                  /* maxlength */
     ts_bool(&t, 0);                             /* corked */
     ts_u32(&t, tlength);                        /* tlength */
-    ts_u32(&t, PULSE_INVALID);                  /* prebuf */
+    ts_u32(&t, prebuf);                         /* prebuf */
     ts_u32(&t, minreq);                         /* minreq */
     ts_u32(&t, 0);                              /* sync id */
     ts_byte(&t, 'v');                           /* volume */
@@ -1642,7 +1656,8 @@ static int audio_write_pulse(const int16_t *pcm, int frames) {
             double now = pulse_now_ms();
             if (waiting < 0)
                 waiting = now;
-            else if (now - waiting > AUDIO_PULSE_STALL_MS) {
+            else if (now - waiting > (pulse_silent ? AUDIO_PULSE_SILENT_MS
+                                                   : AUDIO_PULSE_STALL_MS)) {
                 fprintf(stderr, "Pulse: the server is not playing "
                         "(is another program using the sound card?)\n");
                 pulse_stalled = 1;      /* a drain would wait forever too */
@@ -1668,6 +1683,7 @@ static int audio_write_pulse(const int16_t *pcm, int frames) {
         p += n;
         bytes -= n;
         pulse_sent += (long long)n;
+        pulse_total += (long long)n;
         pulse_requested = n < pulse_requested ? pulse_requested - n : 0;
     }
     return 0;
@@ -1748,6 +1764,10 @@ static int audio_queued_pulse(void) {
     q = (pulse_lat_bytes + pulse_sent) / frame;
     if (pulse_lat_playing)
         q -= (long long)((now - pulse_lat_wall) * audio_rate / 1000.0);
+    /* An idle sink has up to two seconds of silence in its buffer and
+     * reports that too, but puts our sound in its place when it comes. */
+    if (q > pulse_total / frame)
+        q = pulse_total / frame;
     if (q < 0)
         q = 0;
     return q > 0x7fffffffLL ? 0x7fffffff : (int)q;
@@ -1765,15 +1785,25 @@ static void audio_close_pulse(int drain) {
     if (pulse_fd < 0)
         return;
 
-    if (pulse_channel != PULSE_INVALID && !pulse_dead) {
+    /* a server that doesn't answer: closing the connection has to do */
+    if (pulse_channel != PULSE_INVALID && !pulse_dead && !pulse_silent) {
         int ok = 1;
 
         /* play out what is buffered, like SNDCTL_DSP_SYNC; not when
            the server has stopped playing, or the drain never ends */
         if (drain && !pulse_stalled) {
+            /* The answer comes when all has played. Not the count of
+               audio_queued_pulse(): a slow device (Bluetooth) may hold
+               more than we ever sent. */
+            if (audio_queued_pulse() >= 0)
+                pulse_patience = (int)((pulse_lat_bytes + pulse_sent) * 1000 /
+                                       (audio_channels * 2LL * audio_rate));
+            else
+                pulse_patience = AUDIO_PULSE_LATENCY_MS + 2000;
             ts_command(&t, PULSE_CMD_DRAIN_PLAYBACK);
             ts_u32(&t, pulse_channel);
             ok = pulse_request(&t, &pos) == 0;
+            pulse_patience = 0;
         }
         /* deleting the stream discards anything still queued */
         if (ok) {
